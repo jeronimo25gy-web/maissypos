@@ -30,7 +30,7 @@ export default function Corregir({ despacho, esProduccion, usuario, onCerrar, on
     const empresaId = getEmpresaId()
     Promise.all([
       supabase.from('despachos_detalle').select('*').eq('despacho_id', despacho.id).eq('empresa_id', empresaId),
-      supabase.from('productos').select('sku, nombre, precio_venta').eq('empresa_id', empresaId).eq('estado', true).neq('tipo', 'materia_prima').order('nombre'),
+      supabase.from('productos').select('sku, nombre, precio_venta').eq('empresa_id', empresaId).eq('estado', true).not('tipo', 'in', '(materia_prima,combo)').order('nombre'),
       supabase.from('rutas_precios').select('sku, precio_especial').eq('ruta_id', despacho.ruta_id).eq('empresa_id', empresaId),
       supabase.from('correcciones').select('*').eq('referencia_id', despacho.id).order('created_at', { ascending: false }),
     ]).then(([{ data: det }, { data: prods }, { data: rp }, { data: corr }]) => {

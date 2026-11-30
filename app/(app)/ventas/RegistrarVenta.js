@@ -1,4 +1,5 @@
 'use client'
+import { cargarCombos, salidasInventario, combosQueAlcanzan } from '@/lib/combos'
 import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
 import { puedeAnular } from '@/lib/permisos'
@@ -60,15 +61,16 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
       .sort((a, b) => (b.id === actual) - (a.id === actual))
     const datos = await Promise.all(accesibles.map(async e => {
       const produce = (e.modelos || []).includes('produccion')
-      const [{ data: prods }, stock, promos, { data: cts }, lotes] = await Promise.all([
+      const [{ data: prods }, stock, promos, { data: cts }, lotes, combos] = await Promise.all([
         supabase.from('productos').select('id, sku, nombre, precio_venta, precio_empleado, precio_operario, orden_despacho, producto_espejo_id, por_mitades, por_peso').eq('estado', true).neq('tipo', 'materia_prima').eq('empresa_id', e.id),
         calcularStockPorSku({ empresaId: e.id }).catch(() => ({})),
         cargarPromos(e.id),
         supabase.from('cuentas').select('id, nombre, tipo, mostrador').eq('estado', true).eq('empresa_id', e.id).order('tipo').order('nombre'),
         produce ? cargarLotes({ empresaId: e.id }).catch(() => ({})) : null,
+        cargarCombos(e.id).catch(() => ({})),
       ])
       registrarMitades(prods, e.id)
-      return { ...e, produce, lotes: lotes || {}, productos: ordenarPorDespacho(prods || []), stock: stock || {}, promos, cuentas: cts || [] }
+      return { ...e, produce, lotes: lotes || {}, combos: combos || {}, productos: ordenarPorDespacho(prods || []), stock: stock || {}, promos, cuentas: cts || [] }
     }))
     // Las arepas de Distri ligadas a las de planta no se venden en el mostrador:
     // allá se venden las de Arepas Maissy, a su precio.
@@ -208,10 +210,11 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
       })
       const { error: eDet } = await supabase.from('ventas_detalle').insert(det)
       if (eDet) fallos.push(`el detalle de ${e.nombre}`)
-      const { error: eInv } = await supabase.from('inventario_mov').insert(det.map(d => ({ empresa_id: e.id, sku: d.sku, cantidad: d.cantidad, fecha: fechaHoy, tipo_movimiento: 'salida', referencia: `Venta mostrador CV-${String(venta.numero).padStart(8, '0')}` })))
+      // Los combos no tienen existencias: sale del inventario cada producto que llevan.
+      const { error: eInv } = await supabase.from('inventario_mov').insert(salidasInventario(det, e.combos).map(d => ({ empresa_id: e.id, sku: d.sku, cantidad: d.cantidad, fecha: fechaHoy, tipo_movimiento: 'salida', referencia: `Venta mostrador CV-${String(venta.numero).padStart(8, '0')}` })))
       if (eInv) fallos.push(`el inventario de ${e.nombre}`)
       if (e.produce) {
-        const filasLote = x.items.filter(({ p }) => conLote(p)).flatMap(({ p, n }) => repartoDe(e, p.sku, n).map(r => ({ empresa_id: e.id, venta_id: venta.id, sku: p.sku, fecha_lote: r.fecha, cantidad: r.cantidad })))
+        const filasLote = x.items.filter(({ p }) => conLote(p) && !e.combos[p.sku]).flatMap(({ p, n }) => repartoDe(e, p.sku, n).map(r => ({ empresa_id: e.id, venta_id: venta.id, sku: p.sku, fecha_lote: r.fecha, cantidad: r.cantidad })))
         if (filasLote.length) {
           const { error: eLote } = await supabase.from('lotes_salida').insert(filasLote)
           if (eLote) fallos.push('el lote de salida de cada producto')
@@ -270,7 +273,9 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
     for (const v of grupo) {
       const ref = `Anulación venta CV-${String(v.numero).padStart(8, '0')}`
       await supabase.from('ventas_encab').update({ estado: 'anulada', anulada_por: usuario?.nombre || null, anulada_at: new Date().toISOString(), motivo_anulacion: motivo.trim() }).eq('id', v.id).eq('empresa_id', v.empresa_id)
-      const det = v.ventas_detalle || []
+      // Vuelve a bodega exactamente lo que salió con la venta (un combo, por lo que llevaba ese día).
+      const { data: salio } = await supabase.from('inventario_mov').select('sku, cantidad').eq('empresa_id', v.empresa_id).eq('tipo_movimiento', 'salida').eq('referencia', `Venta mostrador CV-${String(v.numero).padStart(8, '0')}`)
+      const det = salio?.length ? salio : salidasInventario(v.ventas_detalle || [], empresas.find(x => x.id === v.empresa_id)?.combos)
       if (det.length) await supabase.from('inventario_mov').insert(det.map(d => ({ empresa_id: v.empresa_id, sku: d.sku, cantidad: d.cantidad, fecha: fechaHoy, tipo_movimiento: 'entrada', referencia: ref })))
       await supabase.from('lotes_salida').delete().eq('venta_id', v.id).eq('empresa_id', v.empresa_id)
       if (v.forma_pago === 'fiado') {
@@ -374,13 +379,13 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
             {tarjetas.map(({ e, p }) => {
               const key = `${e.id}:${p.sku}`
               const n = cant[key] || 0
-              const st = e.stock[p.sku]?.stockActual
+              const st = e.combos[p.sku] ? combosQueAlcanzan(e.combos[p.sku], e.stock) : e.stock[p.sku]?.stockActual
               const sinExistencias = /kilo de masa/i.test(p.nombre)
               const queda = st == null || sinExistencias ? null : st - n
               return (
                 <div key={key} className="rounded-2xl px-3 py-2.5 flex flex-col gap-0.5 border-2 min-w-0" style={{ borderColor: n ? C.rojo : C.linea }}>
                   <div className="flex justify-between gap-1 text-xs">
-                    <span className="tabular-nums" style={{ color: queda != null && queda < 0 ? C.ambar : C.gris, fontWeight: queda != null && queda < 0 ? 700 : 400 }}>{sinExistencias ? '' : queda == null ? 'Sin conteo' : queda < 0 ? `Stock ${queda} · revisa` : `Stock ${queda}`}</span>
+                    <span className="tabular-nums" style={{ color: queda != null && queda < 0 ? C.ambar : C.gris, fontWeight: queda != null && queda < 0 ? 700 : 400 }}>{sinExistencias ? '' : queda == null ? 'Sin conteo' : queda < 0 ? `Stock ${queda} · revisa` : e.combos[p.sku] ? `Alcanza para ${queda}` : `Stock ${queda}`}</span>
                     {variasEmpresas && <span className="font-bold" style={{ color: C.gris }}>{corto(e.nombre)}</span>}
                   </div>
                   <span className="font-bold leading-tight">{p.nombre}</span>

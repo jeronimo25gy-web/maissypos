@@ -158,7 +158,7 @@ export default function Despacho() {
 
   const cargarProductos = async (ruta) => {
     supabase.from('productos').select('sku, nombre').like('sku', 'BOL-%').eq('estado', true).eq('empresa_id', getEmpresaId()).order('sku').then(({ data }) => setBolsasProd(data || []))
-    let query = supabase.from('productos').select('*').eq('estado', true).neq('tipo', 'materia_prima').eq('empresa_id', getEmpresaId()).order('orden_despacho', { ascending: true, nullsFirst: false }).order('nombre')
+    let query = supabase.from('productos').select('*').eq('estado', true).not('tipo', 'in', '(materia_prima,combo)').eq('empresa_id', getEmpresaId()).order('orden_despacho', { ascending: true, nullsFirst: false }).order('nombre')
     if (ruta.nombre === 'RUTA TAT MANRIQUE') {
       query = query.eq('categoria', 'Arepas TAT')
     } else {

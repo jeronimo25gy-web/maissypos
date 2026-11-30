@@ -55,7 +55,7 @@ export default function Transferencias() {
     const desde = hoy.slice(0, 7) + '-01'
     const [{ data: vends }, { data: prods }, { data: rp }, { data: pend }, { data: delMes }, { data: desps }] = await Promise.all([
       supabase.from('vendedores').select('id, nombre, ruta_id, estado, rutas(nombre)').eq('empresa_id', empresaId).order('nombre'),
-      supabase.from('productos').select('sku, nombre, precio_venta').eq('empresa_id', empresaId).eq('estado', true).neq('tipo', 'materia_prima').order('nombre'),
+      supabase.from('productos').select('sku, nombre, precio_venta').eq('empresa_id', empresaId).eq('estado', true).not('tipo', 'in', '(materia_prima,combo)').order('nombre'),
       supabase.from('rutas_precios').select('ruta_id, sku, precio_especial').eq('empresa_id', empresaId),
       supabase.from('transferencias_mercancia').select('*').eq('empresa_id', empresaId).eq('estado', 'pendiente_confirmacion').order('fecha', { ascending: true }),
       supabase.from('transferencias_mercancia').select('*').eq('empresa_id', empresaId).gte('fecha', desde).order('created_at', { ascending: false }),

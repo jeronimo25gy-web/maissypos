@@ -43,7 +43,7 @@ export default function CargasBase() {
     const empresaId = getEmpresaId()
     Promise.all([
       supabase.from('rutas').select('id, nombre, tipo').eq('estado', true).eq('empresa_id', empresaId).order('nombre'),
-      supabase.from('productos').select('sku, nombre, orden_despacho, categoria').eq('estado', true).neq('tipo', 'materia_prima').eq('empresa_id', empresaId)
+      supabase.from('productos').select('sku, nombre, orden_despacho, categoria').eq('estado', true).not('tipo', 'in', '(materia_prima,combo)').eq('empresa_id', empresaId)
         .order('orden_despacho', { ascending: true, nullsFirst: false }).order('nombre'),
       supabase.from('cargas_ruta').select('ruta_id, sku, dia_semana, cantidad').eq('empresa_id', empresaId),
     ]).then(([{ data: r }, { data: p }, { data: c }]) => {

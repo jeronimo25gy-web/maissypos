@@ -64,7 +64,7 @@ export default function Devoluciones() {
       supabase.from('empresas').select('id, nombre, modelos'),
       paginado(() => supabase.from('clientes').select('id, nombre, edificio, apto, barrio').eq('estado', true).eq('empresa_id', id).order('nombre')),
       paginado(() => supabase.from('cartera_fiados').select('id, cliente_id, nombre_cliente, saldo, fecha_fiado, fecha_pago').eq('estado', 'pendiente').eq('empresa_id', id).order('fecha_fiado')),
-      supabase.from('productos').select('id, sku, nombre, precio_venta, tipo, orden_despacho, producto_espejo_id').eq('estado', true).neq('tipo', 'materia_prima').eq('empresa_id', id).order('orden_despacho', { ascending: true, nullsFirst: false }).order('nombre'),
+      supabase.from('productos').select('id, sku, nombre, precio_venta, tipo, orden_despacho, producto_espejo_id').eq('estado', true).not('tipo', 'in', '(materia_prima,combo)').eq('empresa_id', id).order('orden_despacho', { ascending: true, nullsFirst: false }).order('nombre'),
       supabase.from('clientes_precios').select('cliente_id, sku, precio_especial').eq('empresa_id', id),
       supabase.from('cuentas').select('id, nombre, tipo').eq('estado', true).eq('empresa_id', id).order('tipo').order('nombre'),
     ])

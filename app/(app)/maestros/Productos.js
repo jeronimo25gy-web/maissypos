@@ -122,7 +122,7 @@ export default function Productos({ usuario, empresa, nuevoRef }) {
                           <td style={td()}>{p.costo ? $(p.costo) : <Pill tono={produce && p.tipo !== 'materia_prima' ? 'gris' : 'ambar'}>{produce && p.tipo !== 'materia_prima' ? 'En Costos' : 'Sin costo'}</Pill>}</td>
                           <td style={td()}>{p.tipo === 'materia_prima' ? '—' : Number(p.precio_venta) ? $(p.precio_venta) : <Pill tono="ambar">Sin precio</Pill>}</td>
                           <td style={td()}>{p.margen == null ? '—' : <Pill tono={tonoMargen(p.margen)}>{pctTxt(p.margen)}</Pill>}</td>
-                          <td style={td()}>{Number(p.stock_minimo) ? num(p.stock_minimo, 0) : esBolsa(p) ? '—' : <Pill tono="ambar">Sin mínimo</Pill>}</td>
+                          <td style={td()}>{Number(p.stock_minimo) ? num(p.stock_minimo, 0) : esBolsa(p) || p.tipo === 'combo' ? '—' : <Pill tono="ambar">Sin mínimo</Pill>}</td>
                           <td style={td()}>{p.diaria ? num(p.diaria) : '—'}</td>
                         </tr>
                       ))}
@@ -165,7 +165,7 @@ function Ficha({ p, produce, editar, cerrar, recargar, esAdmin }) {
       </div>
       <div className="flex gap-1.5 flex-wrap">
         <Pill tono={p.estado ? 'verde' : 'gris'}>{p.estado ? 'Activo' : 'Inactivo'}</Pill>
-        <Pill>{p.tipo === 'materia_prima' ? (esBolsa(p) ? 'Insumo de reparto' : 'Materia prima') : 'Producto terminado'}</Pill>
+        <Pill>{p.tipo === 'combo' ? 'Combo' : p.tipo === 'materia_prima' ? (esBolsa(p) ? 'Insumo de reparto' : 'Materia prima') : 'Producto terminado'}</Pill>
         {p.presentacion && <Pill>{p.presentacion}</Pill>}
       </div>
       {p.tipo !== 'materia_prima' && (
@@ -185,13 +185,22 @@ function Ficha({ p, produce, editar, cerrar, recargar, esAdmin }) {
           )}
         </div>
       )}
+      {p.tipo === 'combo' && (
+        <div>
+          <h3 className="text-[15px] font-extrabold mb-1">Lleva</h3>
+          {(p.componentes || []).length === 0 ? <Nota>Sin productos. Edítelo para agregarlos.</Nota> : p.componentes.map(c => (
+            <Dato key={c.producto.id} r={`${num(c.cantidad, 3)} × ${c.producto.nombre}`}>{c.producto.costo ? $(c.cantidad * c.producto.costo) : 'Sin costo'}</Dato>
+          ))}
+          <Dato r="Alcanza para">{p.bodega == null ? 'Sin conteo de lo que lleva' : `${num(p.bodega, 0)} ${p.bodega === 1 ? 'combo' : 'combos'}`}</Dato>
+        </div>
+      )}
       <div>
         <h3 className="text-[15px] font-extrabold mb-1">Costo y margen</h3>
-        <Dato r={p.ultimaCompra ? 'Última compra' : 'Costo registrado'}>{p.costo ? `${$(p.costo)}${p.ultimaCompra ? ' · ' + fechaCorta(p.ultimaCompra.fecha) : ''}` : produce && p.tipo !== 'materia_prima' ? 'Calculado en Costos' : 'Sin costo'}</Dato>
-        {!produce && <Dato r="Proveedor">{p.proveedorNombre || 'Sin proveedor'}</Dato>}
+        {p.tipo === 'combo' ? <Dato r="Costo del combo">{p.costo ? $(p.costo) : 'Falta el costo de algún producto'}</Dato> : <Dato r={p.ultimaCompra ? 'Última compra' : 'Costo registrado'}>{p.costo ? `${$(p.costo)}${p.ultimaCompra ? ' · ' + fechaCorta(p.ultimaCompra.fecha) : ''}` : produce && p.tipo !== 'materia_prima' ? 'Calculado en Costos' : 'Sin costo'}</Dato>}
+        {!produce && p.tipo !== 'combo' && <Dato r="Proveedor">{p.proveedorNombre || 'Sin proveedor'}</Dato>}
         {p.tipo !== 'materia_prima' && <Dato r="Margen sobre la lista">{pctTxt(p.margen)}</Dato>}
       </div>
-      {p.tipo !== 'materia_prima' && <Calculadora costo={p.costo} precio={p.precio_venta} productoId={p.id} alGuardar={recargar} />}
+      {p.tipo !== 'materia_prima' && <Calculadora costo={p.costo} precio={p.precio_venta} productoId={p.id} alGuardar={recargar} costoFijo={p.tipo === 'combo'} />}
       {e && (
         <div>
           <h3 className="text-[15px] font-extrabold mb-1">Producto equivalente</h3>
@@ -234,7 +243,7 @@ function Ficha({ p, produce, editar, cerrar, recargar, esAdmin }) {
 // Calculadora de precio: costo y margen deseado dan el precio sugerido
 // (redondeado si se quiere); con el precio final, la utilidad y el margen real.
 const sugerido = (costo, margen, red) => { const c = Number(costo), m = Number(String(margen).replace(',', '.')); if (!c || !m || m >= 100) return null; return Math.ceil(c / (1 - m / 100) / red) * red }
-export function Calculadora({ costo: costoIni, precio: precioIni, onCambio, productoId, alGuardar }) {
+export function Calculadora({ costo: costoIni, precio: precioIni, onCambio, productoId, alGuardar, costoFijo }) {
   const [costo, setCosto] = useState(costoIni ? String(Math.round(costoIni)) : '')
   const [margen, setMargen] = useState('')
   const [red, setRed] = useState(100)
@@ -256,7 +265,7 @@ export function Calculadora({ costo: costoIni, precio: precioIni, onCambio, prod
     <div className="rounded-[14px] p-3 flex flex-col gap-2.5" style={{ background: C.fondo }}>
       <h3 className="text-[15px] font-extrabold">Calculadora de precio</h3>
       <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
-        <Campo etiqueta="Costo de compra"><InputDinero value={costo} onChange={e => { setCosto(e.target.value); cambiar(e.target.value, precio) }} placeholder="$" className={campo} style={campoEstilo} /></Campo>
+        <Campo etiqueta={costoFijo ? 'Costo del combo' : 'Costo de compra'}><InputDinero value={costo} disabled={costoFijo} onChange={e => { setCosto(e.target.value); cambiar(e.target.value, precio) }} placeholder="$" className={campo} style={{ ...campoEstilo, opacity: costoFijo ? 0.7 : 1 }} /></Campo>
         <Campo etiqueta="Margen deseado (%)"><input inputMode="decimal" value={margen} onChange={e => setMargen(e.target.value.replace(/[^\d.,]/g, ''))} className={campo} style={campoEstilo} /></Campo>
       </div>
       <div className="flex justify-between items-center gap-2 flex-wrap">
@@ -405,6 +414,12 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
   const [guardando, setGuardando] = useState(false)
   const [nuevaBolsa, setNuevaBolsa] = useState(null)
   const [creadas, setCreadas] = useState([])
+  // Combo: lo que lleva y en qué cantidad; el costo es la suma de lo que lleva.
+  const [comps, setComps] = useState(() => (producto?.componentes || []).map(c => ({ producto_id: c.producto.id, cantidad: String(c.cantidad) })))
+  const esComboF = f.tipo === 'combo'
+  const opcionesCombo = productos.filter(p => p.estado && p.tipo !== 'combo' && p.id !== producto?.id)
+  const costoDe = (id) => productos.find(p => p.id === id)?.costo || 0
+  const costoCombo = comps.reduce((s, c) => s + (parseFloat(String(c.cantidad).replace(',', '.')) || 0) * costoDe(c.producto_id), 0)
   const mp = f.tipo === 'materia_prima'
   const todos = [...productos, ...creadas]
   const bolsas = todos.filter(p => p.tipo === 'materia_prima' && p.estado && !p.consumo_por_cochada)
@@ -429,6 +444,13 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
     if (!mp && !(Number(f.precio_venta) > 0) && !confirm('El producto queda sin precio de venta. ¿Guardar de todas formas?')) return
     if (!nuevo && mp && producto.tipo !== 'materia_prima' && Number(producto.precio_venta) > 0 && !confirm('Como materia prima pierde su precio de venta. ¿Continuar?')) return
     if (nuevo && productos.some(p => p.sku.toUpperCase() === f.sku.trim().toUpperCase())) { alert('Ya existe un producto con ese SKU.'); return }
+    const lleva = comps.filter(c => c.producto_id).map(c => ({ producto_id: c.producto_id, cantidad: parseFloat(String(c.cantidad).replace(',', '.')) || 0 }))
+    if (esComboF) {
+      if (!lleva.length) { alert('Agregue los productos que lleva el combo.'); return }
+      if (lleva.some(c => !(c.cantidad > 0))) { alert('Cada producto del combo necesita una cantidad mayor a 0.'); return }
+      if (new Set(lleva.map(c => c.producto_id)).size !== lleva.length) { alert('Hay un producto repetido en el combo: súmelo en una sola línea.'); return }
+      if (!nuevo && producto.tipo !== 'combo' && !confirm(`Como combo, ${producto.nombre} deja de tener existencias propias y al venderlo sale del inventario lo que lleva. ¿Continuar?`)) return
+    }
     setGuardando(true)
     const datos = {
       nombre: f.nombre.trim(), categoria: f.categoria, presentacion: f.presentacion?.trim() || null, tipo: f.tipo,
@@ -441,19 +463,26 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
       por_mitades: !mp && !f.por_peso && !!f.por_mitades,
       por_peso: !mp && !!f.por_peso,
       vende_como_sku: !mp && f.vende_como_sku && f.vende_como_sku !== f.sku ? f.vende_como_sku : null,
+      ...(esComboF ? { costo_compra: Math.round(costoCombo * 100) / 100, proveedor_id: null, stock_minimo: 0, por_mitades: false, por_peso: false, vende_como_sku: null, bolsa_id: null, bolsas_otras: [], peso_estandar_g: null, paquetes_por_caja: null } : {}),
     }
     const res = nuevo
       ? await supabase.from('productos').insert({ ...datos, empresa_id: getEmpresaId(), sku: f.sku.trim().toUpperCase(), estado: true, perecedero: true, origen: produce ? 'propio' : 'tercero', dias_cobertura: 7 }).select('id').single()
       : await supabase.from('productos').update(datos).eq('id', producto.id).select('id').single()
+    if (res.error) { setGuardando(false); alert('No se pudo guardar: ' + res.error.message); return }
+    // Lo que lleva el combo se reemplaza completo; si dejó de ser combo, se quita.
+    if (esComboF || (!nuevo && producto.tipo === 'combo')) {
+      const { error: eDel } = await supabase.from('combo_componentes').delete().eq('combo_id', res.data.id).eq('empresa_id', getEmpresaId())
+      const { error: eIns } = esComboF && !eDel ? await supabase.from('combo_componentes').insert(lleva.map(c => ({ ...c, empresa_id: getEmpresaId(), combo_id: res.data.id }))) : { error: null }
+      if (eDel || eIns) { setGuardando(false); alert('El producto quedó guardado, pero no lo que lleva el combo: ' + (eDel || eIns).message); return }
+    }
     setGuardando(false)
-    if (res.error) { alert('No se pudo guardar: ' + res.error.message); return }
     guardado(res.data.id)
   }
   const fila = { gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))' }
   return (
     <Tarjeta>
       <div className="flex justify-between gap-2 items-center"><H2>{nuevo ? 'Nuevo producto' : `Editar ${producto.nombre}`}</H2><Boton onClick={cerrar}>Cancelar</Boton></div>
-      <Segmento etiqueta="Tipo" opciones={[['terminado', 'Producto terminado'], ['materia_prima', 'Materia prima o insumo']]} valor={f.tipo} onCambio={v => setF({ ...f, tipo: v })} />
+      <Segmento etiqueta="Tipo" opciones={[['terminado', 'Producto terminado'], ['materia_prima', 'Materia prima o insumo'], ['combo', 'Combo']]} valor={f.tipo} onCambio={v => setF({ ...f, tipo: v })} />
       <div className="grid gap-2.5" style={fila}>
         <Campo etiqueta="Categoría">
           <select value={f.categoria} onChange={e => setF({ ...f, categoria: e.target.value, ...(nuevo ? { sku: generarSku(e.target.value, productos, cats), ...(/materia|insumo|bolsa/i.test(e.target.value) ? { tipo: 'materia_prima' } : {}) } : {}) })} className={campo} style={campoEstilo}>
@@ -463,7 +492,7 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
         <Campo etiqueta="SKU"><input value={f.sku} disabled={!nuevo} onChange={e => setF({ ...f, sku: e.target.value.toUpperCase() })} className={campo} style={{ ...campoEstilo, opacity: nuevo ? 1 : 0.6 }} /></Campo>
         <Campo etiqueta="Nombre"><input value={f.nombre} onChange={e => setF({ ...f, nombre: e.target.value })} className={campo} style={campoEstilo} /></Campo>
         <Campo etiqueta="Presentación"><input value={f.presentacion || ''} onChange={e => setF({ ...f, presentacion: e.target.value })} placeholder="x5 und, x500 g" className={campo} style={campoEstilo} /></Campo>
-        {!produce || mp ? (
+        {(!produce || mp) && !esComboF ? (
           <Campo etiqueta="Proveedor">
             <select value={f.proveedor_id || ''} onChange={e => setF({ ...f, proveedor_id: e.target.value })} className={campo} style={campoEstilo}>
               <option value="">Sin proveedor</option>
@@ -471,7 +500,7 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
             </select>
           </Campo>
         ) : null}
-        {!esBolsa(f) && <Campo etiqueta="Mínimo de inventario"><input inputMode="numeric" value={f.stock_minimo} onChange={e => setF({ ...f, stock_minimo: e.target.value.replace(/\D/g, '') })} className={campo} style={campoEstilo} /></Campo>}
+        {!esBolsa(f) && !esComboF && <Campo etiqueta="Mínimo de inventario"><input inputMode="numeric" value={f.stock_minimo} onChange={e => setF({ ...f, stock_minimo: e.target.value.replace(/\D/g, '') })} className={campo} style={campoEstilo} /></Campo>}
         {!mp && <Campo etiqueta="Precio empleado"><InputDinero value={f.precio_empleado} onChange={e => setF({ ...f, precio_empleado: e.target.value })} placeholder="Igual al de lista" className={campo} style={campoEstilo} /></Campo>}
         {!mp && <Campo etiqueta="Precio operario de producción"><InputDinero value={f.precio_operario} onChange={e => setF({ ...f, precio_operario: e.target.value })} placeholder="Igual al de empleado" className={campo} style={campoEstilo} /></Campo>}
         {mp && <Campo etiqueta="Costo de compra"><InputDinero value={f.costo_compra} onChange={e => setF({ ...f, costo_compra: e.target.value })} placeholder="$" className={campo} style={campoEstilo} /></Campo>}
@@ -482,19 +511,41 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
           No se cuenta en el conteo
         </label>
       )}
-      {!mp && (
+      {esComboF && (
+        <div className="flex flex-col gap-2">
+          <span className="text-[15px] font-extrabold">Lleva</span>
+          {comps.map((c, i) => (
+            <div key={i} className="grid gap-2 items-end" style={{ gridTemplateColumns: 'minmax(0, 1fr) 96px auto' }}>
+              <Campo etiqueta={i ? '' : 'Producto'}>
+                <select value={c.producto_id} onChange={e => setComps(l => l.map((x, j) => j === i ? { ...x, producto_id: e.target.value } : x))} className={campo} style={campoEstilo}>
+                  <option value="">Escoja el producto</option>
+                  {opcionesCombo.map(o => <option key={o.id} value={o.id}>{o.nombre}{o.costo ? ` · ${$(o.costo)}` : ' · sin costo'}</option>)}
+                </select>
+              </Campo>
+              <Campo etiqueta={i ? '' : 'Cantidad'}><input inputMode="decimal" value={c.cantidad} onChange={e => setComps(l => l.map((x, j) => j === i ? { ...x, cantidad: e.target.value.replace(/[^\d.,]/g, '') } : x))} className={campo} style={campoEstilo} /></Campo>
+              <Boton onClick={() => setComps(l => l.filter((_, j) => j !== i))}>Quitar</Boton>
+            </div>
+          ))}
+          <div className="flex justify-between items-center gap-2 flex-wrap">
+            <Boton onClick={() => setComps(l => [...l, { producto_id: '', cantidad: '1' }])}>+ Agregar producto</Boton>
+            <span className="text-[14px]">Costo del combo <b className="tabular-nums">{$(costoCombo)}</b></span>
+          </div>
+          {comps.some(c => c.producto_id && !costoDe(c.producto_id)) && <Nota>Algún producto no tiene costo registrado: el costo del combo queda por debajo del real.</Nota>}
+        </div>
+      )}
+      {!mp && !esComboF && (
         <label className="flex items-center gap-2 text-[14px] font-bold">
           <input type="checkbox" checked={!!f.por_mitades} onChange={e => setF({ ...f, por_mitades: e.target.checked })} className="w-4 h-4 accent-[#1C1B19]" />
           Se vende por mitades (0,5)
         </label>
       )}
-      {!mp && (
+      {!mp && !esComboF && (
         <label className="flex items-center gap-2 text-[14px] font-bold">
           <input type="checkbox" checked={!!f.por_peso} onChange={e => setF({ ...f, por_peso: e.target.checked })} className="w-4 h-4 accent-[#1C1B19]" />
           Se vende por peso (kilos con decimales)
         </label>
       )}
-      {!mp && (
+      {!mp && !esComboF && (
         <Campo etiqueta="En Mi ruta se vende como">
           <select value={f.vende_como_sku || ''} onChange={e => setF({ ...f, vende_como_sku: e.target.value })} className={campo} style={campoEstilo}>
             <option value="">Producto independiente</option>
@@ -503,7 +554,7 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
           {f.vende_como_sku && <span className="text-[12.5px]" style={{ color: '#5A5750' }}>Se suma a ese producto en el carro y en el ticket; el despacho y la devolución se registran por separado.</span>}
         </Campo>
       )}
-      {produce && !mp && (
+      {produce && !mp && !esComboF && (
         <div className="grid gap-2.5" style={fila}>
           <Campo etiqueta="Peso estándar del paquete (g)"><input inputMode="decimal" value={f.peso_estandar_g} onChange={e => setF({ ...f, peso_estandar_g: e.target.value.replace(/[^\d.]/g, '') })} className={campo} style={campoEstilo} /></Campo>
           <Campo etiqueta="Tolerancia (%)"><input inputMode="decimal" value={f.tolerancia_gramaje_pct} onChange={e => setF({ ...f, tolerancia_gramaje_pct: e.target.value.replace(/[^\d.]/g, '') })} className={campo} style={campoEstilo} /></Campo>
@@ -527,7 +578,7 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
           </div>
         </div>
       )}
-      {produce && !mp && (nuevaBolsa ? (
+      {produce && !mp && !esComboF && (nuevaBolsa ? (
         <div className="grid gap-2.5 items-end" style={fila}>
           <Campo etiqueta="Nombre de la bolsa"><input value={nuevaBolsa.nombre} onChange={e => setNuevaBolsa({ ...nuevaBolsa, nombre: e.target.value })} className={campo} style={campoEstilo} /></Campo>
           <Campo etiqueta="Costo por bolsa"><InputDinero value={nuevaBolsa.costo} onChange={e => setNuevaBolsa({ ...nuevaBolsa, costo: e.target.value })} placeholder="$" className={campo} style={campoEstilo} /></Campo>
@@ -543,7 +594,7 @@ function FormProducto({ nuevo, producto, productos, cats, provs, produce, cerrar
           </div>
         </div>
       ) : <div><Boton onClick={() => setNuevaBolsa({ nombre: '', costo: '', proveedor_id: '' })}>+ Nueva bolsa</Boton></div>)}
-      {!mp && <Calculadora costo={f.costo_compra || producto?.costo} precio={f.precio_venta} onCambio={({ costo, precio }) => setF(x => ({ ...x, costo_compra: costo, precio_venta: precio }))} />}
+      {!mp && <Calculadora costo={esComboF ? costoCombo : f.costo_compra || producto?.costo} costoFijo={esComboF} precio={f.precio_venta} onCambio={({ costo, precio }) => setF(x => ({ ...x, costo_compra: esComboF ? x.costo_compra : costo, precio_venta: precio }))} />}
       <div className="flex justify-end"><Boton tono="rojo" onClick={guardar} disabled={guardando}>{guardando ? 'Guardando…' : nuevo ? 'Crear producto' : 'Guardar cambios'}</Boton></div>
     </Tarjeta>
   )

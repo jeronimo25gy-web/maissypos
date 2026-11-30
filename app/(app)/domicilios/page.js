@@ -1,4 +1,5 @@
 'use client'
+import { cargarCombos, salidasInventario } from '@/lib/combos'
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
@@ -236,7 +237,8 @@ export default function Domicilios() {
     if (error) { setGuardando(false); alert('No se pudo registrar la venta: ' + error.message); return }
     const det = (d.domicilios_detalle || []).filter(x => Number(x.cantidad) > 0)
     await supabase.from('ventas_detalle').insert(det.map(x => ({ empresa_id: empresaId, venta_id: venta.id, sku: x.sku, cantidad: x.cantidad, precio_unitario: Number(x.subtotal || 0) / Number(x.cantidad), descuento: 0, subtotal: Number(x.subtotal || 0) })))
-    const { error: eInv } = await supabase.from('inventario_mov').insert(det.map(x => ({ empresa_id: empresaId, sku: x.sku, cantidad: x.cantidad, fecha, tipo_movimiento: 'salida' })))
+    const combos = await cargarCombos(empresaId).catch(() => ({}))
+    const { error: eInv } = await supabase.from('inventario_mov').insert(salidasInventario(det, combos).map(x => ({ empresa_id: empresaId, sku: x.sku, cantidad: x.cantidad, fecha, tipo_movimiento: 'salida' })))
     if (eInv) alert('La venta quedó, pero no se descontó el inventario: ' + eInv.message)
     if (forma === 'credito') {
       await supabase.from('cartera_fiados').insert({ empresa_id: empresaId, venta_id: venta.id, cliente_id: d.cliente_id, nombre_cliente: d.nombre_cliente, valor_original: total, saldo: total, fecha_fiado: fecha, estado: 'pendiente' })
