@@ -294,7 +294,39 @@ export default function Cartera() {
     }
   }
 
+  // Cambiar de cliente un crédito que se anotó a quien no era (26 nov: un
+  // crédito de Oviedo 104 quedó a nombre de Ovidio en la Ruta 2).
+  const abrirMover = async (f, nombreActual) => {
+    setAbonando(null)
+    setLigando({ key: 'f:' + f.id, items: [f], mover: true, nombre: nombreActual })
+    setBuscaCliente('')
+    if (todosClientes.length === 0) {
+      const { data } = await paginado(() => supabase.from('clientes').select('id, nombre, apto, edificio, direccion, barrio, ruta_id, rutas(nombre)')
+        .eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre'))
+      setTodosClientes(data || [])
+    }
+  }
+
+  const moverA = async (clienteId, nombreNuevo) => {
+    const f = ligando.items[0]
+    const empresaId = getEmpresaId()
+    if (!confirm(`¿Pasar el crédito del ${fechaCorta(f.fecha_fiado)} por ${pesos(f.saldo)} de «${ligando.nombre}» a «${nombreNuevo}»?`)) return
+    const { error } = await supabase.from('cartera_fiados').update({ cliente_id: clienteId, nombre_cliente: nombreNuevo }).eq('id', f.id).eq('empresa_id', empresaId)
+    if (error) { alert('No se pudo cambiar: ' + error.message); return }
+    // La liquidación de ese día guarda el nombre del crédito: se cambia también,
+    // para que al volver a confirmarla no lo devuelva ni lo cree otra vez.
+    if (f.despacho_id) {
+      const { data: liq } = await supabase.from('liquidaciones_fiados').select('id').eq('despacho_id', f.despacho_id).eq('tipo', 'fiado')
+        .eq('nombre_cliente', f.nombre_cliente).eq('valor', f.valor_original).eq('empresa_id', empresaId).limit(1)
+      if (liq?.length) await supabase.from('liquidaciones_fiados').update({ nombre_cliente: nombreNuevo }).eq('id', liq[0].id).eq('empresa_id', empresaId)
+    }
+    await supabase.from('liquidaciones_fiados').update({ nombre_cliente: nombreNuevo }).eq('cartera_fiados_id', f.id).eq('empresa_id', empresaId)
+    setLigando(null)
+    cargarFiados()
+  }
+
   const ligarA = async (clienteId) => {
+    if (ligando.mover) return moverA(clienteId, todosClientes.find(c => c.id === clienteId)?.nombre || '')
     const ids = ligando.items.filter(f => !f.cliente_id).map(f => f.id)
     const { error } = await supabase.from('cartera_fiados').update({ cliente_id: clienteId }).in('id', ids).eq('empresa_id', getEmpresaId())
     if (error) { alert('No se pudo ligar: ' + error.message); return }
@@ -307,11 +339,13 @@ export default function Cartera() {
   const crearYLigar = async () => {
     const f = ligando.items[0]
     const nombre = buscaCliente.trim() || f.nombre_cliente
+    if (ligando.mover && !buscaCliente.trim()) { alert('Escriba el nombre del cliente al que pasa el crédito.'); return }
     const { data: c, error } = await supabase.from('clientes').insert({
       empresa_id: getEmpresaId(), nombre, ruta_id: f.ruta_id || null, vendedor_id: f.vendedor_id || null, estado: true,
     }).select('id').single()
     if (error) { alert('No se pudo crear el cliente: ' + error.message); return }
     setTodosClientes([])
+    if (ligando.mover) { await moverA(c.id, nombre); return }
     await ligarA(c.id)
   }
 
@@ -471,12 +505,12 @@ export default function Cartera() {
       .slice(0, 12)
     return (
       <div className="rounded-2xl p-3 flex flex-col gap-2" style={{ background: C.ambarF }}>
-        <p className="text-sm font-extrabold">¿Quién es «{grupo.nombre}»?</p>
+        <p className="text-sm font-extrabold">{ligando.mover ? `¿A qué cliente pasa el crédito del ${fechaCorta(grupo.items[0].fecha_fiado)} por ${pesos(grupo.items[0].saldo)}?` : `¿Quién es «${grupo.nombre}»?`}</p>
         <input autoFocus value={buscaCliente} onChange={e => setBuscaCliente(e.target.value)} placeholder="Buscar cliente…" className={input} style={{ borderColor: C.linea }} />
         <div className="bg-white rounded-xl divide-y" style={{ borderColor: C.linea }}>
           {opciones.length === 0 && <p className="text-[13px] p-3" style={{ color: C.gris }}>Sin coincidencias</p>}
           {opciones.map(c => (
-            <button key={c.id} onClick={() => ligarA(c.id)} className="w-full text-left px-3 py-2 flex justify-between gap-3 hover:bg-[#F3F1EA]">
+            <button key={c.id} onClick={() => ligarA(c.id)} disabled={ligando.mover && c.id === grupo.items[0].cliente_id} className="w-full text-left px-3 py-2 flex justify-between gap-3 hover:bg-[#F3F1EA]">
               <span className="min-w-0">
                 <span className="text-sm font-bold">{c.nombre}</span>
                 <span className="block text-xs truncate" style={{ color: C.gris }}>{[c.edificio, c.apto, c.direccion, c.barrio].filter(Boolean).join(' · ')}</span>
@@ -487,7 +521,7 @@ export default function Cartera() {
         </div>
         <div className="flex gap-2 flex-wrap">
           <button onClick={() => setLigando(null)} className="flex-1 bg-white min-h-[44px] rounded-xl text-sm font-bold">Cancelar</button>
-          <button onClick={crearYLigar} className="flex-[2] min-h-[44px] rounded-xl text-sm font-bold px-3" style={{ background: '#fff', color: C.tinta }}>Crear «{buscaCliente.trim() || grupo.nombre}» y ligar</button>
+          <button onClick={crearYLigar} className="flex-[2] min-h-[44px] rounded-xl text-sm font-bold px-3" style={{ background: '#fff', color: C.tinta }}>{ligando.mover ? (buscaCliente.trim() ? `Crear «${buscaCliente.trim()}» y pasarle el crédito` : 'Escriba el nombre si no está') : `Crear «${buscaCliente.trim() || grupo.nombre}» y ligar`}</button>
         </div>
       </div>
     )
@@ -506,7 +540,12 @@ export default function Cartera() {
     </div>
   )
 
-  const filaCredito = (f, pagado) => {
+  const botonMover = (f, g) => usuario?.rol === 'admin' && f.estado === 'pendiente' && (
+    <>{' · '}<button onClick={() => abrirMover(f, g.nombre)} className="underline font-bold" style={{ color: C.tinta }}>cambiar de cliente</button></>
+  )
+  const panelMover = (f, g) => panelLigar({ key: 'f:' + f.id, nombre: g.nombre, items: [f] })
+
+  const filaCredito = (f, pagado, g) => {
     const dias = f.fecha_pago ? diasEntre(hoy, f.fecha_pago) : null
     const abonado = (f.valor_original || 0) - (f.saldo || 0)
     return (
@@ -520,6 +559,7 @@ export default function Cartera() {
             <span className="block" style={{ color: C.gris }}>
               {etiquetaOrigen(f)}{f.es_saldo_inicial ? ' · saldo anterior' : ''}
               {' · '}<button onClick={() => toggleAbonos(f)} className="underline font-bold" style={{ color: C.tinta }}>{abonado > 0 && !pagado ? `abonado ${pesos(abonado)}` : 'ver abonos'}</button>
+              {!pagado && g && botonMover(f, g)}
             </span>
           </div>
           <div className="text-right shrink-0 tabular-nums">
@@ -531,6 +571,7 @@ export default function Cartera() {
           )}
         </div>
         {panelAbono(f.id)}
+        {g && panelMover(f, g)}
         {listaAbonos(f)}
       </div>
     )
@@ -578,10 +619,11 @@ export default function Cartera() {
             <p className="text-[12.5px]" style={{ color: C.gris }}>
               Crédito del {fechaCorta(f.fecha_fiado)}{f.fecha_pago ? ` · ${f.fecha_pago < hoy ? 'venció' : 'vence'} el ${fechaCorta(f.fecha_pago)}` : ''}{(f.valor_original || 0) > (f.saldo || 0) ? ` · abonado ${pesos(f.valor_original - f.saldo)} de ${pesos(f.valor_original)}` : ''}{f.es_saldo_inicial ? ' · saldo anterior' : ''}
               {' · '}<button onClick={() => toggleAbonos(f)} className="underline font-bold" style={{ color: C.tinta }}>{verAbonos === f.id ? 'ocultar abonos' : 'ver abonos'}</button>
+              {botonMover(f, g)}
             </p>
-            {panelAbono(f.id)}{listaAbonos(f)}
+            {panelAbono(f.id)}{panelMover(f, g)}{listaAbonos(f)}
           </div>
-        ) : filaCredito(f, pagado))}</div>}
+        ) : filaCredito(f, pagado, g))}</div>}
       </article>
     )
   }
