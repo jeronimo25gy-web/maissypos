@@ -281,6 +281,18 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
     cargar({ silencio: true })
   }
 
+  // La nómina se pagó por fuera de MaissyPOS y ahí ya se le descontó: se cierra
+  // aquí para que no vuelva a salir (1 dic: $2.000 de Yeimer).
+  const yaDescontada = async (t) => {
+    if (!confirm(`¿Ya se le descontaron ${fmt(t.valor)} a ${t.vendedores?.nombre || 'el vendedor'} en una nómina pagada por fuera de MaissyPOS? Deja de salir aquí y no se descuenta otra vez.`)) return
+    setGuardando(true)
+    const { error } = await supabase.from('transferencias_ruta').update({ estado: 'descontada', verificada_por: usuario.nombre, verificada_at: new Date().toISOString() })
+      .eq('id', t.id).eq('empresa_id', getEmpresaId()).eq('estado', 'cargada')
+    setGuardando(false)
+    if (error) { alert('Error: ' + error.message); return }
+    cargar({ silencio: true })
+  }
+
   const resuelta = (t) => t.llego || t.aCartera || t.perdida
   const abiertasLista = pendientes.filter(t => !resuelta(t))
   const porVerificar = abiertasLista.filter(t => t.estado === 'por_verificar')
@@ -408,6 +420,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
                                 {esAdmin && !preguntando && (
                                   <div className="mt-1 flex flex-wrap justify-end gap-1.5">
                                     {vencida && t.vendedor_id && <button onClick={() => setCargando1(t.id)} className="bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold px-3 py-1.5 rounded-lg">Cargar al vendedor</button>}
+                                    {cargada && <button onClick={() => yaDescontada(t)} disabled={guardando} className="bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold px-3 py-1.5 rounded-lg disabled:opacity-50">Ya se descontó</button>}
                                     {cargada && <button onClick={() => cambiarCargo(t, false)} disabled={guardando} className="bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold px-3 py-1.5 rounded-lg disabled:opacity-50">Quitar cargo</button>}
                                   </div>
                                 )}
