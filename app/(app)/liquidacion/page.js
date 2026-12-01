@@ -20,11 +20,15 @@ import { descuentosDeTickets } from '@/lib/descuentos-ticket'
 import { cuentaEfectivoGeneral } from '@/lib/cuenta-pago'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '@/lib/paginar'
+import { invalidarPendientes } from '@/lib/pendientes'
 
 const UMBRAL_ALERTA_DIFERENCIA = 50000
 
 export default function Liquidacion() {
   const [usuario, setUsuario] = useState(null)
+  // Reaperturas de la liquidación abierta: solicitudes, permisos y correcciones.
+  const [reaperturas, setReaperturas] = useState([])
+  const [pedirMotivo, setPedirMotivo] = useState(null) // { modo: 'reabrir' | 'solicitar', motivo }
   const [vendedores, setVendedores] = useState([])
   const [despachos, setDespachos] = useState([])
   const [despachoSel, setDespachoSel] = useState(null)
@@ -149,7 +153,16 @@ export default function Liquidacion() {
     const parsed = JSON.parse(u)
     if (!puedeVerModulo(parsed, 'liquidacion', ['admin', 'auxiliar'])) { router.push('/kiosco'); return }
     setUsuario(parsed)
-    cargarDespachos(obtenerFechaActual())
+    const desp = new URLSearchParams(window.location.search).get('despacho')
+    if (desp) {
+      supabase.from('despachos_encab').select('fecha').eq('id', desp).eq('empresa_id', getEmpresaId()).maybeSingle().then(async ({ data }) => {
+        if (!data) { cargarDespachos(obtenerFechaActual()); return }
+        setFechaLiquidados(data.fecha)
+        const lista = await cargarDespachos(data.fecha)
+        const d = (lista || []).find(x => x.id === desp || (x._grupoIds || []).includes(desp))
+        if (d) { setPaso(2); seleccionarDespacho(d) }
+      })
+    } else cargarDespachos(obtenerFechaActual())
     cargarVendedores()
   }, [])
 
@@ -294,6 +307,12 @@ export default function Liquidacion() {
       idsLiq.length ? supabase.from('liquidaciones_detalle').select('despacho_id, efectivo, diferencia').in('despacho_id', idsLiq).eq('empresa_id', getEmpresaId()) : Promise.resolve({ data: [] }),
     ])
     setInfoBandeja({ borr: Object.fromEntries((bs || []).map(b => [b.despacho_id, b])), liq: Object.fromEntries((ds || []).map(x => [x.despacho_id, x])) })
+    return [...agruparPorVendedorYFecha(pendientes || []), ...agruparPorVendedorYFecha(liquidados || [])]
+  }
+
+  const cargarReaperturas = async (id) => {
+    const { data } = await supabase.from('liquidaciones_reaperturas').select('*').eq('despacho_id', id).eq('empresa_id', getEmpresaId()).order('created_at', { ascending: false })
+    setReaperturas(data || [])
   }
 
   // Consumo propio solo llega a nomina si el vendedor tiene un empleado ligado.
@@ -330,6 +349,9 @@ export default function Liquidacion() {
     setBorrador(null)
     setVentasRuta([])
     setDespachoSel(d)
+    setPedirMotivo(null)
+    setReaperturas([])
+    cargarReaperturas(d.id)
     setClientesRuta([])
     if (d.ruta_id) supabase.from('clientes').select('id, nombre, apto, edificio').eq('ruta_id', d.ruta_id).eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre').then(({ data }) => setClientesRuta(data || []))
     const grupoIds = d._grupoIds && d._grupoIds.length > 0 ? d._grupoIds : [d.id]
@@ -706,21 +728,51 @@ export default function Liquidacion() {
   // guardado (devoluciones, plata, creditos, comprobantes) y solo se
   // reemplaza cuando se confirma de nuevo. Antes borraba la liquidacion de
   // una vez y, si el navegador se trababa, habia que digitar todo otra vez.
-  const reabrirLiquidacion = async () => {
-    if (!confirm('El despacho vuelve a pendientes con todo lo guardado. Nada se borra hasta que confirmes de nuevo. ¿Continuar?')) return
+  // Gerencia la reabre hasta 3 días después; los demás, con permiso de Gerencia.
+  // Queda registrado quién, por qué y cómo estaba (reabrir_liquidacion).
+  const reabrirLiquidacion = async (motivo = '') => {
     setGuardando(true)
-    const empresaId = getEmpresaId()
     const ids = grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id]
-    const { error } = await supabase.from('despachos_encab').update({ estado: 'despachado' }).in('id', ids).eq('empresa_id', empresaId)
+    const { error } = await supabase.rpc('reabrir_liquidacion', { p_ids: ids, p_motivo: motivo, p_usuario: usuario?.nombre || null })
     setGuardando(false)
-    if (error) { alert('Error: ' + error.message); return }
+    if (error) { alert(error.message); return }
+    setPedirMotivo(null)
+    cargarReaperturas(despachoSel.id)
     // Se queda en el formulario con los datos cargados para corregir.
     setDespachoSel({ ...despachoSel, estado: 'despachado' })
     cargarDespachos(fechaLiquidados)
   }
 
 
+  const solicitarReapertura = async (motivo) => {
+    setGuardando(true)
+    const ids = grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id]
+    const { error } = await supabase.rpc('solicitar_reapertura', { p_ids: ids, p_motivo: motivo, p_usuario: usuario?.nombre || null })
+    setGuardando(false)
+    if (error) { alert(error.message); return }
+    setPedirMotivo(null)
+    cargarReaperturas(despachoSel.id)
+  }
+  const responderReapertura = async (r, aprobar) => {
+    if (!aprobar && !confirm(`¿Rechazar la solicitud de ${r.solicitado_por || 'administración'}?`)) return
+    const { error } = await supabase.rpc('responder_reapertura', { p_id: r.id, p_aprobar: aprobar, p_usuario: usuario?.nombre || null })
+    if (error) { alert(error.message); return }
+    invalidarPendientes()
+    cargarReaperturas(despachoSel.id)
+  }
+  const revisarReapertura = async (r) => {
+    const { error } = await supabase.rpc('revisar_reapertura', { p_id: r.id, p_usuario: usuario?.nombre || null })
+    if (error) { alert(error.message); return }
+    invalidarPendientes()
+    cargarReaperturas(despachoSel.id)
+  }
+
   const guardarLiquidacion = async () => {
+    // Confirmada = solo lectura: para corregirla hay que reabrirla (queda registrado).
+    {
+      const { data: est } = await supabase.from('despachos_encab').select('estado').eq('id', despachoSel.id).eq('empresa_id', getEmpresaId()).maybeSingle()
+      if (est?.estado === 'liquidado') { alert('Esta liquidación está confirmada. Para corregirla hay que reabrirla.'); return }
+    }
     const sinValor = comprobantes.filter(c => comprobanteEditable(c, usuario?.rol === 'admin') && c.estado === 'por_verificar' && !parseFloat(c.valor))
     if (sinValor.length > 0) {
       alert('Cada transferencia por verificar necesita su valor.')
@@ -1075,9 +1127,15 @@ export default function Liquidacion() {
               if (errInsCart) fallos.push('cartera de créditos (nuevo)')
             }
           }))
-          if (yaNoEstan.length > 0) {
-            fallos.push(`${yaNoEstan.length} fiado(s) se quitaron de este formulario pero siguen activos en Cartera (no se pueden borrar automaticamente, revisalos a mano)`)
+          // Un crédito que se quitó del formulario se anula en Cartera; si ya
+          // tiene abonos no se toca y se avisa (1 dic: David vecino, PdV1).
+          const conAbonos = yaNoEstan.filter(c => Number(c.saldo) < Number(c.valor_original) - 0.5)
+          const anular = yaNoEstan.filter(c => !conAbonos.includes(c))
+          if (anular.length) {
+            const { error: errAnular } = await supabase.from('cartera_fiados').update({ estado: 'anulado', saldo: 0 }).in('id', anular.map(c => c.id)).eq('empresa_id', empresaId)
+            if (errAnular) fallos.push('anular en Cartera los créditos que se quitaron')
           }
+          if (conAbonos.length) fallos.push(`${conAbonos.map(c => c.nombre_cliente).join(', ')}: se quitó de la liquidación pero ya tiene abonos, así que sigue en Cartera; arréglelo allá`)
 
           for (const p of pagosReg) {
             if (!p.cartera_fiados_id) continue
@@ -1205,6 +1263,11 @@ export default function Liquidacion() {
         })
       }
 
+      if (reaperturas.some(r => r.estado === 'abierta')) {
+        const { error: eCerrar } = await supabase.rpc('cerrar_reapertura', { p_ids: grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id], p_usuario: usuario?.nombre || null })
+        if (eCerrar) fallos.push('registrar cómo quedó la corrección')
+        invalidarPendientes()
+      }
       if (fallos.length > 0) {
         alert('La liquidacion se guardo, pero algo fallo en: ' + fallos.join(', ') + '. Revisa esos datos antes de dar por cerrado el dia.')
       }
@@ -1415,9 +1478,9 @@ export default function Liquidacion() {
         <span className="font-extrabold text-[22px] tabular-nums" style={{ ...titulo, color: Math.abs(dif) < 1 ? C.verde : dif < 0 ? C.rojo : C.ambar }}>{Math.abs(dif) < 1 ? 'Cuadra' : conSigno(dif)}</span>
       </div>
       {borrador && <p className="text-[12.5px]" style={{ color: C.gris }}>{despachoSel?.vendedores?.nombre} declaró {Math.abs(Number(borrador.diferencia || 0)) < 1 ? 'que cuadraba' : `una diferencia de ${conSigno(Number(borrador.diferencia || 0))}`}.</p>}
-      <button onClick={guardarLiquidacion} disabled={guardando} className="min-h-[50px] rounded-2xl font-bold text-white mt-1 disabled:opacity-50" style={{ background: 'var(--primario)' }}>
+      {despachoSel?.estado !== 'liquidado' && <button onClick={guardarLiquidacion} disabled={guardando} className="min-h-[50px] rounded-2xl font-bold text-white mt-1 disabled:opacity-50" style={{ background: 'var(--primario)' }}>
         {guardando ? 'Guardando…' : borrador ? 'Aprobar liquidación' : 'Guardar liquidación'}
-      </button>
+      </button>}
     </div>
   )
 
@@ -1431,10 +1494,52 @@ export default function Liquidacion() {
             <h1 className="font-extrabold text-[24px] leading-tight" style={titulo}>{(despachoSel?._rutasNombres || [despachoSel?.rutas?.nombre]).filter(Boolean).join(' + ')}</h1>
             <p style={{ color: C.gris }}>{despachoSel?.vendedores?.nombre} · {despachoSel ? fechaLarga(despachoSel.fecha) : ''}{grupoDespachoIds.length > 1 ? ` · ${grupoDespachoIds.length} despachos juntos` : ''}</p>
           </div>
-          {despachoSel?.estado === 'liquidado' && puedeAnular(usuario) && (
-            <button onClick={reabrirLiquidacion} disabled={guardando} className="px-3 min-h-[38px] rounded-xl text-[13px] font-bold bg-white disabled:opacity-50" style={{ color: C.rojo }}>Reabrir liquidación</button>
-          )}
+          {despachoSel?.estado === 'liquidado' && !pedirMotivo && (() => {
+            const ultima = reaperturas[0]
+            const aprobada = reaperturas.find(r => r.estado === 'aprobada')
+            const solicitada = reaperturas.find(r => r.estado === 'solicitada')
+            const hoyStr = obtenerFechaActual()
+            const limite = (() => { const x = new Date(hoyStr + 'T12:00:00'); x.setDate(x.getDate() - 3); return x.toLocaleDateString('en-CA') })()
+            const btn = 'px-3 min-h-[38px] rounded-xl text-[13px] font-bold bg-white disabled:opacity-50'
+            if (aprobada) return <button onClick={() => reabrirLiquidacion()} disabled={guardando} className={btn} style={{ color: C.rojo }}>Reabrir · autorizó {aprobada.respondido_por || 'Gerencia'}</button>
+            if (puedeAnular(usuario)) return despachoSel.fecha >= limite
+              ? <button onClick={() => setPedirMotivo({ modo: 'reabrir', motivo: '' })} disabled={guardando} className={btn} style={{ color: C.rojo }}>Reabrir liquidación</button>
+              : <span className="text-[13px] font-bold" style={{ color: C.gris }}>Confirmada hace más de 3 días: ya no se reabre</span>
+            if (solicitada) return <span className="text-[13px] font-bold px-3 py-2 rounded-xl" style={{ background: C.ambarF, color: C.ambar }}>Permiso para reabrir pedido · esperando a Gerencia</span>
+            return <span className="flex items-center gap-2 flex-wrap">
+              {ultima?.estado === 'rechazada' && <span className="text-[13px]" style={{ color: C.gris }}>{ultima.respondido_por || 'Gerencia'} rechazó la última solicitud</span>}
+              <button onClick={() => setPedirMotivo({ modo: 'solicitar', motivo: '' })} disabled={guardando} className={btn} style={{ color: C.tinta }}>Pedir permiso para reabrir</button>
+            </span>
+          })()}
         </div>
+
+        {pedirMotivo && (
+          <div className="rounded-2xl bg-white p-3.5 flex flex-col gap-2">
+            <b className="text-[15px]">{pedirMotivo.modo === 'reabrir' ? '¿Por qué se reabre?' : '¿Por qué hay que reabrirla?'}</b>
+            <textarea autoFocus rows={2} value={pedirMotivo.motivo} onChange={e => setPedirMotivo({ ...pedirMotivo, motivo: e.target.value })}
+              placeholder="Qué hay que corregir" className="w-full rounded-xl px-3 py-2 text-[15px] outline-none" style={{ boxShadow: `inset 0 0 0 1.5px ${C.linea}` }} />
+            <p className="text-[12.5px]" style={{ color: C.gris }}>{pedirMotivo.modo === 'reabrir' ? 'Queda registrado quién la reabrió, por qué, cómo estaba y cómo quedó.' : 'Le llega a Gerencia para aprobarlo.'}</p>
+            <div className="flex gap-2 justify-end">
+              <button onClick={() => setPedirMotivo(null)} className="px-3 min-h-[40px] rounded-xl text-[13.5px] font-bold" style={{ background: C.fondo }}>Cancelar</button>
+              <button disabled={guardando || pedirMotivo.motivo.trim().length < 5} onClick={() => pedirMotivo.modo === 'reabrir' ? reabrirLiquidacion(pedirMotivo.motivo) : solicitarReapertura(pedirMotivo.motivo)}
+                className="px-4 min-h-[40px] rounded-xl text-[13.5px] font-bold text-white disabled:opacity-50" style={{ background: C.rojo }}>{pedirMotivo.modo === 'reabrir' ? 'Reabrir' : 'Pedir permiso'}</button>
+            </div>
+          </div>
+        )}
+
+        {puedeAnular(usuario) && reaperturas.filter(r => r.estado === 'solicitada').map(r => (
+          <div key={r.id} className="rounded-2xl px-3.5 py-3 flex items-center justify-between gap-3 flex-wrap" style={{ background: C.ambarF }}>
+            <span className="text-[14px] min-w-0" style={{ color: C.ambar }}><b>{r.solicitado_por || 'Administración'} pide reabrirla:</b> {r.motivo}</span>
+            <span className="flex gap-2 shrink-0">
+              <button onClick={() => responderReapertura(r, false)} className="px-3 min-h-[38px] rounded-xl text-[13px] font-bold bg-white">Rechazar</button>
+              <button onClick={() => responderReapertura(r, true)} className="px-3 min-h-[38px] rounded-xl text-[13px] font-bold text-white" style={{ background: C.tinta }}>Aprobar</button>
+            </span>
+          </div>
+        ))}
+
+        {despachoSel?.estado === 'liquidado' && <div className="rounded-2xl px-3.5 py-2.5 text-[14px] bg-white"><b>Confirmada.</b> Solo lectura: los cambios no se guardan sin reabrirla.</div>}
+
+        {reaperturas.some(r => ['abierta', 'cerrada'].includes(r.estado)) && <HistorialCorrecciones lista={reaperturas.filter(r => ['abierta', 'cerrada'].includes(r.estado))} usuario={usuario} revisar={revisarReapertura} />}
 
         {borrador && (
           <div className="rounded-2xl px-3.5 py-3 text-[14px]" style={{ background: C.ambarF, color: C.ambar }}>
@@ -1886,9 +1991,52 @@ export default function Liquidacion() {
           <span><span className="block text-[12px] opacity-75">Diferencia</span><b className="text-[20px] tabular-nums" style={{ ...titulo, color: Math.abs(dif) < 1 ? '#9FD3AC' : dif < 0 ? '#F7A5B1' : '#F2C56A' }}>{Math.abs(dif) < 1 ? 'Cuadra' : conSigno(dif)}</b></span>
           {pestana === 'devolucion'
             ? <button onClick={() => { setPestana('plata'); window.scrollTo(0, 0) }} className="px-4 min-h-[42px] rounded-xl font-bold" style={{ background: '#fff', color: C.tinta }}>Recaudo</button>
+            : despachoSel?.estado === 'liquidado' ? <span className="text-[13px] font-bold opacity-75">Solo lectura</span>
             : <button onClick={guardarLiquidacion} disabled={guardando} className="px-4 min-h-[42px] rounded-xl font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>{guardando ? 'Guardando…' : borrador ? 'Aprobar' : 'Guardar'}</button>}
         </div>
       </div>
+    </div>
+  )
+}
+
+// Correcciones de una liquidación: quién la reabrió, por qué, quién autorizó y
+// qué cambió (plata, créditos y gastos). Gerencia la marca revisada.
+const RENGLONES_FOTO = [['efectivo', 'Efectivo'], ['transferencias', 'Transferencias'], ['creditos', 'Créditos'], ['pagos_creditos', 'Pagos de créditos'], ['gastos', 'Gastos'], ['cruce', 'Cruce con proveedor'], ['diferencia', 'Diferencia']]
+function HistorialCorrecciones({ lista, usuario, revisar }) {
+  const pesos = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO')
+  const cuando = (t) => t ? new Date(t).toLocaleString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : ''
+  const clave = (x) => `${x.tipo}|${String(x.nombre || '').trim().toLowerCase()}|${Number(x.valor)}`
+  const etiqueta = (x) => `${x.tipo === 'fiado' ? 'Crédito' : 'Pago'} ${x.nombre} ${pesos(x.valor)}`
+  return (
+    <div className="rounded-2xl bg-white p-3.5 flex flex-col gap-3">
+      <b className="text-[15px]">{lista.length === 1 ? 'Corregida 1 vez' : `Corregida ${lista.length} veces`}</b>
+      {lista.map(r => {
+        const a = r.antes || {}, d = r.despues || {}
+        const cambios = r.despues ? RENGLONES_FOTO.filter(([k]) => Math.abs(Number(a[k] || 0) - Number(d[k] || 0)) >= 1) : []
+        const ka = new Set((a.lista_creditos || []).map(clave)), kd = new Set((d.lista_creditos || []).map(clave))
+        const quitados = r.despues ? (a.lista_creditos || []).filter(x => !kd.has(clave(x))) : []
+        const agregados = r.despues ? (d.lista_creditos || []).filter(x => !ka.has(clave(x))) : []
+        const ga = (a.lista_gastos || []).length, gd = (d.lista_gastos || []).length
+        return (
+          <div key={r.id} className="flex flex-col gap-1.5 pt-2.5" style={{ borderTop: '1px solid #E3E1D8' }}>
+            <span className="text-[13.5px]"><b>{r.abierta_por || 'Alguien'}</b> la reabrió el {cuando(r.abierta_at)}{r.solicitado_por && r.solicitado_por !== r.abierta_por ? ` · la pidió ${r.solicitado_por}` : ''}{r.respondido_por && r.respondido_por !== r.abierta_por ? ` · autorizó ${r.respondido_por}` : ''}</span>
+            <span className="text-[13.5px]" style={{ color: '#5A5750' }}>Motivo: {r.motivo}</span>
+            {r.estado === 'abierta' && <span className="text-[13px] font-bold" style={{ color: '#8A5A00' }}>Abierta: falta confirmarla otra vez</span>}
+            {r.estado === 'cerrada' && (cambios.length || quitados.length || agregados.length || ga !== gd ? (
+              <div className="flex flex-col text-[13px]">
+                {cambios.map(([k, t]) => <span key={k} className="flex justify-between gap-3 py-0.5"><span style={{ color: '#5A5750' }}>{t}</span><span className="tabular-nums">{pesos(a[k])} → <b>{pesos(d[k])}</b></span></span>)}
+                {quitados.map((x, i) => <span key={'q' + i} className="py-0.5" style={{ color: 'var(--rojo)' }}>Se quitó: {etiqueta(x)}</span>)}
+                {agregados.map((x, i) => <span key={'g' + i} className="py-0.5" style={{ color: '#2E5E3A' }}>Se agregó: {etiqueta(x)}</span>)}
+                {ga !== gd && <span className="py-0.5" style={{ color: '#5A5750' }}>Gastos: {ga} → {gd} renglones</span>}
+              </div>
+            ) : <span className="text-[13px]" style={{ color: '#5A5750' }}>Se confirmó sin cambios en plata, créditos ni gastos.</span>)}
+            {r.estado === 'cerrada' && <span className="text-[12.5px]" style={{ color: '#5A5750' }}>Confirmada otra vez por {r.cerrada_por || '—'} el {cuando(r.cerrada_at)}{r.revisada_at ? ` · revisada por ${r.revisada_por}` : ''}</span>}
+            {r.estado === 'cerrada' && !r.revisada_at && usuario?.gerencia && usuario?.nombre !== r.abierta_por && (
+              <button onClick={() => revisar(r)} className="self-start px-3 min-h-[36px] rounded-xl text-[13px] font-bold" style={{ background: '#F3F1EA' }}>Marcar revisada</button>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
