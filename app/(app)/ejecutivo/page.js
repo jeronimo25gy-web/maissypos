@@ -279,12 +279,14 @@ function MiniCalendario({ hoy, eventos }) {
 
 // Ventas por dia del mes en curso, con el detalle del dia al pasar el mouse.
 function GraficaDias({ mes, dia, hoy }) {
-  const [rango, setRango] = useState('mes')
+  // Los primeros días del mes arranca en 7 días (que traen el final del mes anterior).
+  const [rango, setRango] = useState(() => mes.dias >= 7 ? 'mes' : '7')
   const [punto, setPunto] = useState(null)
-  const dias = mes.rutas.map((r, i) => ({ dia: i + 1, rutas: r, mostrador: mes.mostrador[i], domicilios: mes.domicilios[i], total: r + mes.mostrador[i] + mes.domicilios[i] }))
-  // El mes solo trae lo ya liquidado: el dia de hoy se toma de la venta en curso.
-  if (dia) dias[dias.length - 1] = { dia: dias.length, rutas: dia.ventasRutas, mostrador: dia.ventasMostrador, domicilios: dia.ventasDomicilios, total: dia.total }
-  const vis = rango === 'mes' ? dias : dias.slice(-Number(rango))
+  const dias = (mes.serie30 || []).map(x => ({ ...x, dia: Number(x.fecha.slice(8, 10)), total: x.rutas + x.mostrador + x.domicilios }))
+  // Lo del mes solo trae lo ya liquidado: el dia de hoy se toma de la venta en curso.
+  if (dia && dias.length) dias[dias.length - 1] = { ...dias[dias.length - 1], rutas: dia.ventasRutas, mostrador: dia.ventasMostrador, domicilios: dia.ventasDomicilios, total: dia.total }
+  const rangos = RANGOS.filter(([id]) => id !== 'mes' || mes.dias >= 2)
+  const vis = rango === 'mes' ? dias.filter(d => d.fecha >= hoy.slice(0, 8) + '01') : dias.slice(-Number(rango))
   if (vis.length < 2) return null
   const max = Math.max(...vis.map(d => d.total), 1)
   const n = vis.length
@@ -295,13 +297,13 @@ function GraficaDias({ mes, dia, hoy }) {
   const sel = vis[idx]
   const left = X(idx) / 6, top = Y(sel.total) / 2
   const detalle = [['Rutas', sel.rutas], ['Mostrador', sel.mostrador], ['Domicilios', sel.domicilios]].filter(([, v]) => v > 0)
-  const fecha = hoy.slice(0, 8) + String(sel.dia).padStart(2, '0')
+  const fecha = sel.fecha
 
   return (
     <div className="min-w-0">
       <div className="flex justify-end pb-1 md:-mt-12">
         <div role="group" aria-label="Periodo" className="flex gap-0.5 p-[3px] rounded-full" style={{ background: 'var(--heroe-control)' }}>
-          {RANGOS.map(([id, nombre]) => (
+          {rangos.map(([id, nombre]) => (
             <button key={id} type="button" aria-pressed={rango === id} onClick={() => { setRango(id); setPunto(null) }} className="rounded-full h-9 px-3.5 text-[13.5px] font-extrabold"
               style={rango === id ? { background: 'var(--opcion-activa)', color: 'var(--opcion-activa-texto)', boxShadow: 'var(--opcion-borde)' } : { color: C.suaveHeroe }}>{nombre}</button>
           ))}
@@ -320,11 +322,11 @@ function GraficaDias({ mes, dia, hoy }) {
           {detalle.map(([k, v]) => <div key={k} className="flex justify-between gap-3.5 text-[13px]"><span>{k}</span><span className="tabular-nums">{pesos(v)}</span></div>)}
         </div>
         <div className="absolute inset-0 flex">
-          {vis.map((d, i) => <button key={d.dia} type="button" aria-label={`Día ${d.dia}`} onMouseEnter={() => setPunto(i)} onFocus={() => setPunto(i)} className="flex-1 bg-transparent p-0" />)}
+          {vis.map((d, i) => <button key={d.fecha} type="button" aria-label={`Día ${d.dia}`} onMouseEnter={() => setPunto(i)} onFocus={() => setPunto(i)} className="flex-1 bg-transparent p-0" />)}
         </div>
       </div>
       <div className="flex justify-between text-[12.5px] font-bold pt-1.5" style={{ color: C.suaveHeroe }}>
-        {[vis[0], vis[Math.floor((n - 1) / 2)], vis[n - 1]].map(d => <span key={d.dia}>{d.dia}</span>)}
+        {[vis[0], vis[Math.floor((n - 1) / 2)], vis[n - 1]].map((d, i) => <span key={i}>{d.dia}{d.fecha.slice(0, 7) !== hoy.slice(0, 7) ? ' ' + fechaTxt(d.fecha, { month: 'short' }).replace('.', '') : ''}</span>)}
       </div>
     </div>
   )
