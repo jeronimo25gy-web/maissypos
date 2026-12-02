@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect, useCallback, Fragment } from 'react'
+import { useState, useEffect, useCallback, useRef, Fragment } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
@@ -25,7 +25,13 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   // Fecha de pago: la nómina del 30 se registra muchas veces el 1 (1 dic: toda
   // la de noviembre quedó en diciembre). Por defecto, el fin de la quincena si ya pasó.
   const [fechaPago, setFechaPago] = useState('')
-  const [abierto, setAbierto] = useState(null)
+  // El empleado abierto sobrevive a recargar la página (se guarda en la pestaña del navegador).
+  const [abierto, setAbiertoEstado] = useState(() => { try { return sessionStorage.getItem('nomina_abierto') || null } catch { return null } })
+  const setAbierto = (id) => { setAbiertoEstado(id); try { id ? sessionStorage.setItem('nomina_abierto', id) : sessionStorage.removeItem('nomina_abierto') } catch { /* sin almacenamiento */ } }
+  // Quincena que ya está en pantalla: al volver a cargar la misma (después de
+  // pagar, pasar o devolver un descuento) no se borra la tabla ni las cuotas
+  // editadas; solo se actualizan los datos.
+  const cargadaPara = useRef('')
   const [pagando, setPagando] = useState(null)
   const [fechas, setFechas] = useState(null) // edición de las fechas del calendario
   // Arranque de la nómina en el sistema: solo se liquida a quien tiene en
@@ -36,7 +42,8 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const activos = todosActivos.filter(e => !inicio || rangoQuincena(mes, q, e).hasta >= inicio)
 
   const cargar = useCallback(async () => {
-    setD(null)
+    const otraQuincena = cargadaPara.current !== `${mes}-${q}`
+    if (otraQuincena) setD(null)
     const empresaId = getEmpresaId()
     const { desde, hasta } = rangoTodos(activos, mes, q)
     const [{ data: pagos }, { data: novedades }, { data: incapacidades }, prestamos, automaticos, comisionPorRuta, aFavor, aplazados] = await Promise.all([
@@ -52,7 +59,8 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
     // Pagos de esta quincena; un pago mensual anterior cubre las dos.
     const pagado = {}
     ;(pagos || []).forEach(x => { if (x.quincena === q || x.quincena == null) pagado[x.empleado_id] = x })
-    setCuotas({})
+    if (otraQuincena) setCuotas({})
+    cargadaPara.current = `${mes}-${q}`
     setD({ pagado, novedades: novedades || [], incapacidades: incapacidades || [], prestamos, automaticos, comisionPorRuta, aFavor, aplazados })
   }, [mes, q, empleados]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar() }, [cargar])

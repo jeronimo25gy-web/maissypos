@@ -26,10 +26,15 @@ export default function Nomina() {
   const router = useRouter()
   const [usuario, setUsuario] = useState(null)
   const [empresa, setEmpresa] = useState(null)
-  const [tab, setTab] = useState('liquidacion')
+  // Pestaña y quincena se mantienen al recargar la página.
+  const leer = (k) => { try { return JSON.parse(sessionStorage.getItem(k) || 'null') } catch { return null } }
+  const guardar = (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)) } catch { /* sin almacenamiento */ } }
+  const [tab, setTabEstado] = useState(() => { const t = leer('nomina_tab'); return TABS.some(x => x[0] === t) ? t : 'liquidacion' })
+  const setTab = (v) => { setTabEstado(v); guardar('nomina_tab', v) }
   useDestino('vista', (v) => { if (TABS.some(t => t[0] === v)) setTab(v) })
   const [base, setBase] = useState(null)
-  const [periodo, setPeriodo] = useState(() => quincenaActual(obtenerFechaActual()))
+  const [periodo, setPeriodoEstado] = useState(() => { const x = leer('nomina_periodo'); return x?.mes && [1, 2].includes(x?.q) ? x : quincenaActual(obtenerFechaActual()) })
+  const setPeriodo = (v) => { setPeriodoEstado(v); guardar('nomina_periodo', v) }
 
   useEffect(() => {
     const u = JSON.parse(localStorage.getItem('maissy_usuario') || 'null')
