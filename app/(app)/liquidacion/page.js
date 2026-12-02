@@ -29,6 +29,8 @@ export default function Liquidacion() {
   // Reaperturas de la liquidación abierta: solicitudes, permisos y correcciones.
   const [reaperturas, setReaperturas] = useState([])
   const [pedirMotivo, setPedirMotivo] = useState(null) // { modo: 'reabrir' | 'solicitar', motivo }
+  // Confirmada hoy: se corrige libre hasta la medianoche; el candado empieza mañana.
+  const [confirmadaHoy, setConfirmadaHoy] = useState(false)
   const [vendedores, setVendedores] = useState([])
   const [despachos, setDespachos] = useState([])
   const [despachoSel, setDespachoSel] = useState(null)
@@ -311,8 +313,12 @@ export default function Liquidacion() {
   }
 
   const cargarReaperturas = async (id) => {
-    const { data } = await supabase.from('liquidaciones_reaperturas').select('*').eq('despacho_id', id).eq('empresa_id', getEmpresaId()).order('created_at', { ascending: false })
+    const [{ data }, { data: det }] = await Promise.all([
+      supabase.from('liquidaciones_reaperturas').select('*').eq('despacho_id', id).eq('empresa_id', getEmpresaId()).order('created_at', { ascending: false }),
+      supabase.from('liquidaciones_detalle').select('created_at').eq('despacho_id', id).eq('empresa_id', getEmpresaId()).order('created_at', { ascending: false }).limit(1),
+    ])
     setReaperturas(data || [])
+    setConfirmadaHoy(!!det?.[0] && new Date(det[0].created_at).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' }) === new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' }))
   }
 
   // Consumo propio solo llega a nomina si el vendedor tiene un empleado ligado.
@@ -1502,6 +1508,7 @@ export default function Liquidacion() {
             const limite = (() => { const x = new Date(hoyStr + 'T12:00:00'); x.setDate(x.getDate() - 3); return x.toLocaleDateString('en-CA') })()
             const btn = 'px-3 min-h-[38px] rounded-xl text-[13px] font-bold bg-white disabled:opacity-50'
             if (aprobada) return <button onClick={() => reabrirLiquidacion()} disabled={guardando} className={btn} style={{ color: C.rojo }}>Reabrir · autorizó {aprobada.respondido_por || 'Gerencia'}</button>
+            if (confirmadaHoy && ['admin', 'auxiliar'].includes(usuario?.rol)) return <button onClick={() => reabrirLiquidacion('')} disabled={guardando} className={btn} style={{ color: C.rojo }}>Corregir</button>
             if (puedeAnular(usuario)) return despachoSel.fecha >= limite
               ? <button onClick={() => setPedirMotivo({ modo: 'reabrir', motivo: '' })} disabled={guardando} className={btn} style={{ color: C.rojo }}>Reabrir liquidación</button>
               : <span className="text-[13px] font-bold" style={{ color: C.gris }}>Confirmada hace más de 3 días: ya no se reabre</span>
@@ -1537,7 +1544,7 @@ export default function Liquidacion() {
           </div>
         ))}
 
-        {despachoSel?.estado === 'liquidado' && <div className="rounded-2xl px-3.5 py-2.5 text-[14px] bg-white"><b>Confirmada.</b> Solo lectura: los cambios no se guardan sin reabrirla.</div>}
+        {despachoSel?.estado === 'liquidado' && <div className="rounded-2xl px-3.5 py-2.5 text-[14px] bg-white">{confirmadaHoy ? <><b>Confirmada hoy.</b> Se puede corregir hasta la medianoche; desde mañana queda en solo lectura.</> : <><b>Confirmada.</b> Solo lectura: los cambios no se guardan sin reabrirla.</>}</div>}
 
         {reaperturas.some(r => ['abierta', 'cerrada'].includes(r.estado)) && <HistorialCorrecciones lista={reaperturas.filter(r => ['abierta', 'cerrada'].includes(r.estado))} usuario={usuario} revisar={revisarReapertura} />}
 
