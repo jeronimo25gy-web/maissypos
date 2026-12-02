@@ -22,6 +22,9 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const [d, setD] = useState(null)
   const [cuotas, setCuotas] = useState({})
   const [cuentaId, setCuentaId] = useState('')
+  // Fecha de pago: la nómina del 30 se registra muchas veces el 1 (1 dic: toda
+  // la de noviembre quedó en diciembre). Por defecto, el fin de la quincena si ya pasó.
+  const [fechaPago, setFechaPago] = useState('')
   const [abierto, setAbierto] = useState(null)
   const [pagando, setPagando] = useState(null)
   const [fechas, setFechas] = useState(null) // edición de las fechas del calendario
@@ -64,14 +67,16 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const faltan = Math.round((new Date(fPago + 'T12:00:00') - new Date(hoy + 'T12:00:00')) / 864e5)
   const hasta90 = new Date(Date.now() + 90 * 864e5).toLocaleDateString('en-CA')
   const calendario = obligaciones(todosActivos, p, hoy, hasta90)
+  const fechaPorDefecto = fPago < hoy ? fPago : hoy
+  const fechaUsar = fechaPago && fechaPago <= hoy ? fechaPago : fechaPorDefecto
 
   const pagar = async (e, l, silencioso) => {
     if (!cuentaId) { alert('Seleccione la cuenta desde la que se paga la nómina.'); return false }
     if (l.neto < 0) { alert(`El neto de ${e.nombre} da negativo (${$(l.neto)}). Ajuste la cuota del préstamo o los descuentos.`); return false }
-    if (!silencioso && !confirm(`¿Pagar la nómina de ${e.nombre} (${textoRango(l.desde, l.hasta)}) por ${$(l.neto)}?`)) return false
+    if (!silencioso && !confirm(`¿Pagar la nómina de ${e.nombre} (${textoRango(l.desde, l.hasta)}) por ${$(l.neto)} con fecha ${fechaCorta(fechaUsar)}?`)) return false
     setPagando(e.id)
     const empresaId = getEmpresaId()
-    const fecha = obtenerFechaActual()
+    const fecha = fechaUsar
     const prestamosAplicados = l.prestamos.filter(x => x.cuota > 0).map(x => ({ prestamo_id: x.id, concepto: x.concepto || 'Préstamo', cuota: x.cuota, numero: x.numeroCuota, num_cuotas: x.num_cuotas, saldo_despues: Math.max(0, x.saldo - x.cuota) }))
     const { data: pago, error } = await supabase.from('nomina_pagos').insert({
       empresa_id: empresaId, empleado_id: e.id, periodo: mes, quincena: q,
@@ -80,7 +85,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
       total_bonificaciones: l.bonificaciones, total_a_favor: l.aFavor, comision: l.comision, neto_a_pagar: l.neto,
       detalle_descuentos: l.deducciones.filter(x => !x.aporte).map(x => ({ tipo: x.concepto, fecha, valor: x.valor })),
       detalle: { devengos: l.devengos, deducciones: l.deducciones.map(({ concepto, valor }) => ({ concepto, valor })), prestamos: prestamosAplicados, tramos: l.tramos.filter(t => t.recobro > 0).map(t => ({ id: t.id, recobro: t.recobro })), total_devengado: l.totalDevengado, total_deducciones: l.totalDeducciones, dias: l.dias, desde: l.desde, hasta: l.hasta },
-      cuenta_id: cuentaId,
+      cuenta_id: cuentaId, fecha_pago: `${fecha}T12:00:00-05:00`,
     }).select().single()
     if (error) { alert('No se pudo registrar el pago: ' + error.message); setPagando(null); return false }
     const fallos = []
@@ -165,7 +170,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const pagarTodos = async () => {
     if (!cuentaId) { alert('Seleccione la cuenta desde la que se paga la nómina.'); return }
     const total = pendientes.reduce((s, f) => s + f.l.neto, 0)
-    if (!confirm(`¿Pagar la nómina de ${pendientes.length} empleados (${nombreMesQ(mes, q).toLowerCase()}) por ${$(total)}?`)) return
+    if (!confirm(`¿Pagar la nómina de ${pendientes.length} empleados (${nombreMesQ(mes, q).toLowerCase()}) por ${$(total)} con fecha ${fechaCorta(fechaUsar)}?`)) return
     for (const f of pendientes) { const ok = await pagar(f.e, f.l, true); if (!ok) break }
     cargar()
   }
@@ -234,6 +239,8 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
                   <option value="">Pagar desde…</option>
                   {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
                 </select>
+                <label className="flex items-center gap-2 text-[13px] font-bold" style={{ color: C.gris }}>Fecha de pago
+                  <CampoFecha value={fechaUsar} max={hoy} onChange={e => setFechaPago(e.target.value)} aria-label="Fecha de pago" className="h-[42px] rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo} /></label>
                 <Boton tono="rojo" onClick={pagarTodos} disabled={!!pagando}>{pagando ? 'Pagando…' : `Pagar ${pendientes.length === 1 ? '' : 'a todos '}${$(pendientes.reduce((s, f) => s + f.l.neto, 0))}`}</Boton>
               </span>
             )}
