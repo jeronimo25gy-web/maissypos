@@ -10,6 +10,7 @@ import { useDestino } from '@/lib/destino'
 import { PageHeader } from '@/components/ui'
 import Exportar from '@/components/Exportar'
 import Obligaciones from './Obligaciones'
+import EntreEmpresas from './EntreEmpresas'
 import Arqueo, { cargarArqueos, arqueoAlDia } from './Arqueo'
 import { cargarEmpresa, cargarResultado, cargarCaja, cargarFlujo, cargarMetas, moverPlata, guardarMeta, mesAnterior } from '@/lib/finanzas'
 import CampoFecha from '@/components/CampoFecha'
@@ -28,7 +29,7 @@ const PILL = { gris: [C.suave, C.gris], ambar: [C.ambarF, C.ambar], verde: [C.ve
 const Pill = ({ tono = 'gris', children }) => <span className="inline-flex items-center text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap" style={{ background: PILL[tono][0], color: PILL[tono][1] }}>{children}</span>
 const leer = (t) => { let x = String(t || '').trim(); if (x.includes(',')) x = x.replace(/\./g, '').replace(',', '.'); else x = x.replace(/\.(?=\d{3}(\D|$))/g, ''); return Number(x) }
 
-const TABS = [['res', 'Resultado del mes'], ['caja', 'Caja y bancos'], ['flujo', 'Flujo'], ['obligaciones', 'Obligaciones'], ['metas', 'Metas y comisiones']]
+const TABS = [['res', 'Resultado del mes'], ['caja', 'Caja y bancos'], ['flujo', 'Flujo'], ['obligaciones', 'Obligaciones'], ['entre', 'Entre empresas'], ['metas', 'Metas y comisiones']]
 
 export default function Finanzas() {
   const router = useRouter()
@@ -151,6 +152,7 @@ export default function Finanzas() {
         {tab === 'caja' && <Caja caja={caja} usuario={usuario} recargar={cargar} />}
         {tab === 'flujo' && <Flujo flujo={flujo} caja={caja} mes={mes} />}
         {tab === 'obligaciones' && <Obligaciones caja={caja} usuario={usuario} recargar={cargar} />}
+        {tab === 'entre' && <EntreEmpresas usuario={usuario} />}
         {tab === 'metas' && <Metas metas={metas} mes={mes} recargar={cargar} />}
       </div>
     </div>
@@ -258,19 +260,19 @@ function Caja({ caja, usuario, recargar }) {
   return (
     <div className="flex flex-col gap-3">
       {arqueando && arqueos && <Arqueo cuenta={caja.cuentas.find(c => c.id === arqueando) || {}} datos={arqueos} usuario={usuario} onCerrar={() => setArqueando(null)} onListo={() => { setArqueando(null); recargar() }} />}
-      <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+      <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))' }}>
         {caja.cuentas.map(c => {
           const ultimo = arqueos?.arqueos.find(a => a.cuenta_id === c.id)
           const alDia = arqueoAlDia(c, ultimo, hoyCaja)
           return (
-          <div key={c.id} className={tarjeta + ' flex flex-col gap-1'}>
+          <div key={c.id} className={tarjeta + ' flex flex-col gap-1 min-w-0'}>
             <span className="text-xs font-extrabold uppercase tracking-wider truncate" style={{ color: C.gris }}>{c.nombre}{c.banco ? ` · ${c.banco}` : ''}</span>
             <span className="cifra-caja"><span className="cifra font-extrabold tabular-nums" style={{ ...titulo, color: c.saldo < 0 ? C.rojo : C.tinta, '--cifra-max': '26px' }}>{$(c.saldo)}</span></span>
             <span className="text-[13px] truncate" style={{ color: C.gris }}>{c.ultimo ? `Último: ${c.ultimo.concepto || (c.ultimo.tipo === 'entrada' ? 'entrada' : 'salida')} · ${diaCorto(c.ultimo.fecha)}` : 'Sin movimientos'}</span>
             {arqueos && (
-              <span className="flex items-center justify-between gap-2 mt-1">
+              <span className="flex items-center justify-between gap-2 mt-1 flex-wrap">
                 {alDia ? <Pill tono="verde">{c.tipo === 'efectivo' ? 'Arqueo de hoy' : 'Arqueo de la semana'}</Pill> : <Pill tono="ambar">{c.tipo === 'efectivo' ? 'Arqueo pendiente hoy' : 'Arqueo del lunes pendiente'}</Pill>}
-                <button type="button" onClick={() => { setArqueando(c.id); window.scrollTo({ top: 0, behavior: 'smooth' }) }} className="rounded-lg min-h-[34px] px-3 text-[13px] font-bold" style={{ background: C.suave }}>Arqueo</button>
+                <button type="button" onClick={() => { setArqueando(c.id); window.scrollTo({ top: 0, behavior: 'smooth' }) }} className="rounded-lg min-h-[34px] px-3 text-[13px] font-bold shrink-0" style={{ background: C.suave }}>Arqueo</button>
               </span>
             )}
           </div>
@@ -342,7 +344,7 @@ function Flujo({ flujo, caja, mes }) {
       </div>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] items-start">
         <div className={tarjeta + ' flex flex-col'}>
-          <div className="flex justify-between items-baseline gap-2 pb-1"><h3 className="text-[17px] font-extrabold" style={titulo}>Próximos 30 días</h3><span className="text-[13px]" style={{ color: C.gris }}>Con fecha real</span></div>
+          <div className="flex justify-between items-baseline gap-2 pb-1"><h3 className="text-[17px] font-extrabold" style={titulo}>Próximos 30 días</h3><span className="text-[13px]" style={{ color: C.gris }}>{flujo.cobroSemana > 0 ? `Ventas esperadas ${$(flujo.cobroSemana)} por semana` : "Con fecha real"}</span></div>
           {flujo.viene.length === 0 ? <p className="text-sm py-2" style={{ color: C.gris }}>Nada con fecha en los próximos 30 días.</p> : flujo.viene.map((v, i) => (
             <div key={i} className="grid gap-2.5 items-center py-2 border-t first:border-t-0 text-sm" style={{ borderColor: C.linea, gridTemplateColumns: '84px minmax(0,1fr) auto' }}>
               <span className="text-[12.5px]" style={{ color: v.vencido ? C.rojo : C.gris }}>{diaCorto(v.fecha)}</span>

@@ -11,6 +11,7 @@ import { C, Pestanas } from '../gastos/ui'
 import Liquidacion from './Liquidacion'
 import Novedades from './Novedades'
 import Prestamos from './Prestamos'
+import Primas from './Primas'
 import Incapacidades from './Incapacidades'
 import Empleados from './Empleados'
 import CostoLaboral from './CostoLaboral'
@@ -20,7 +21,7 @@ import { useDestino } from '@/lib/destino'
 // Nómina de la empresa activa, por quincenas: liquidación y pago, novedades,
 // préstamos, empleados, costo laboral real y comprobantes de pago.
 // La pantalla de antes quedó en /nomina-anterior.
-const TABS = [['liquidacion', 'Liquidación'], ['novedades', 'Novedades'], ['incapacidades', 'Incapacidades'], ['prestamos', 'Préstamos'], ['empleados', 'Empleados'], ['costo', 'Costo laboral'], ['comprobantes', 'Comprobantes']]
+const TABS = [['liquidacion', 'Liquidación'], ['novedades', 'Novedades'], ['incapacidades', 'Incapacidades'], ['prestamos', 'Préstamos'], ['primas', 'Primas'], ['empleados', 'Empleados'], ['costo', 'Costo laboral'], ['comprobantes', 'Comprobantes']]
 
 export default function Nomina() {
   const router = useRouter()
@@ -77,6 +78,7 @@ export default function Nomina() {
           {tab === 'novedades' && <Novedades {...props} />}
           {tab === 'incapacidades' && <Incapacidades {...props} />}
           {tab === 'prestamos' && <Prestamos {...props} />}
+          {tab === 'primas' && <Primas {...props} />}
           {tab === 'empleados' && <Empleados {...props} />}
           {tab === 'costo' && <CostoLaboral {...props} />}
           {tab === 'comprobantes' && <Comprobantes {...props} />}

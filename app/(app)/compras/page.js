@@ -13,6 +13,7 @@ import { puedeVerModulo } from '@/lib/permisos'
 import { crearAlertaAdmin } from '@/lib/alertas-admin'
 import { calcularStockPorSku } from '@/lib/inventario-helpers'
 import Stepper from '@/components/Stepper'
+import CampoFecha from '@/components/CampoFecha'
 import { PageHeader } from '@/components/ui'
 import InputDinero from '@/components/InputDinero'
 import { cargarPorPagar, pendientesPorSaldo } from '@/lib/por-pagar'
@@ -46,8 +47,10 @@ const fechasMismoDiaSemana = (diaObjetivo) => {
   )
 }
 
-const rangoPeriodo = (periodo) => {
+const rangoPeriodo = (periodo, desde, hasta) => {
   const hoy = obtenerFechaActual()
+  if (periodo === 'este_mes') return { inicio: hoy.slice(0, 8) + '01', fin: hoy }
+  if (periodo === 'fechas') return { inicio: desde || hoy, fin: hasta || hoy }
   const dias = periodo === 'semana' ? 7 : periodo === 'mes' ? 30 : 365
   const inicio = new Date(new Date(hoy + 'T12:00:00').getTime() - dias * 24 * 60 * 60 * 1000).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })
   return { inicio, fin: hoy }
@@ -112,6 +115,11 @@ export default function Compras() {
   const [cargandoHistorial, setCargandoHistorial] = useState(false)
   const [historialExpandido, setHistorialExpandido] = useState(null)
   const [historialDetalle, setHistorialDetalle] = useState({})
+  const [historialDesde, setHistorialDesde] = useState(() => obtenerFechaActual().slice(0, 8) + '01')
+  const [historialHasta, setHistorialHasta] = useState(() => obtenerFechaActual())
+  const [historialBuscar, setHistorialBuscar] = useState('')
+  const [historialEstado, setHistorialEstado] = useState('todas')
+  const [historialVista, setHistorialVista] = useState('compras')
 
   // --- nuevo: por proveedor ---
   const [porProveedorId, setPorProveedorId] = useState('')
@@ -164,7 +172,7 @@ export default function Compras() {
 
   useEffect(() => {
     if (vista === 'historial') cargarHistorial()
-  }, [vista, historialPeriodo, historialProveedor])
+  }, [vista, historialPeriodo, historialProveedor, historialDesde, historialHasta])
 
   useEffect(() => {
     if (vista === 'porProveedor' && porProveedorId) cargarPorProveedor()
@@ -771,11 +779,20 @@ export default function Compras() {
 
   const cargarHistorial = async () => {
     setCargandoHistorial(true)
-    const { inicio, fin } = rangoPeriodo(historialPeriodo)
+    const { inicio, fin } = rangoPeriodo(historialPeriodo, historialDesde, historialHasta)
     const { data } = await paginado(() => {
       const q = supabase.from('compras_encab').select('*, proveedores(nombre)').gte('fecha', inicio).lte('fecha', fin).eq('empresa_id', getEmpresaId()).order('fecha', { ascending: false })
       return historialProveedor ? q.eq('proveedor_id', historialProveedor) : q
     })
+    // El detalle de todas las compras del rango: para buscar por producto y sumar por producto.
+    const ids = (data || []).map(c => c.id)
+    const det = {}
+    for (let i = 0; i < ids.length; i += 150) {
+      const { data: lineas } = await paginado(() => supabase.from('compras').select('compra_id, sku, cantidad, precio_unitario, total').in('compra_id', ids.slice(i, i + 150)))
+      ;(lineas || []).forEach(l => { (det[l.compra_id] = det[l.compra_id] || []).push(l) })
+    }
+    ids.forEach(id => { if (!det[id]) det[id] = [] })
+    setHistorialDetalle(det)
     setHistorialCompras(data || [])
     setCargandoHistorial(false)
   }
@@ -969,7 +986,29 @@ export default function Compras() {
   const deudaCon = (provId) => cuentasPorPagar.find(g => g.proveedorId === provId)?.total || 0
   const pestanas = [['cuentas', 'Por pagar', vencido.length], ['compra', 'Órdenes y compras', 0], ['sugerido', 'Sugerido de pedido', 0], ['historial', 'Historial', 0]]
   const irA = (v) => { cambiarProveedor(); if (v === 'cuentas') irACuentas(); else if (v === 'sugerido') irASugerido(); else setVista(v) }
-  const historialTotal = historialCompras.filter(c => c.estado !== 'borrador' && c.estado !== 'cancelada').reduce((s, c) => s + (c.total || 0), 0)
+  // Filtros del historial: estado, y texto que busca en el proveedor o en los productos de la compra.
+  const sinTildes = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const textoBuscar = sinTildes(historialBuscar.trim())
+  const lineaCoincide = (l) => !textoBuscar || sinTildes(productosNombrePorSku[l.sku] || '').includes(textoBuscar) || sinTildes(l.sku).includes(textoBuscar)
+  const estadoDe = (c) => c.estado === 'borrador' ? 'orden' : c.estado === 'cancelada' ? 'cancelada' : (c.estado === 'pagada' || c.estado_pago === 'pagado_momento') ? 'pagada' : 'credito'
+  const historialFiltradas = historialCompras.filter(c => {
+    if (historialEstado !== 'todas' && estadoDe(c) !== historialEstado) return false
+    if (!textoBuscar) return true
+    return sinTildes(c.proveedores?.nombre).includes(textoBuscar) || (historialDetalle[c.id] || []).some(lineaCoincide)
+  })
+  const historialValidas = historialFiltradas.filter(c => c.estado !== 'borrador' && c.estado !== 'cancelada')
+  const historialTotal = historialValidas.reduce((s, c) => s + (c.total || 0), 0)
+  // Por producto: lo comprado de cada producto en el rango (sin órdenes ni canceladas).
+  const historialPorProducto = (() => {
+    const m = {}
+    historialValidas.forEach(c => (historialDetalle[c.id] || []).filter(lineaCoincide).forEach(l => {
+      const x = m[l.sku] = m[l.sku] || { sku: l.sku, nombre: productosNombrePorSku[l.sku] || l.sku, cantidad: 0, valor: 0, compras: new Set(), ultimo: null }
+      x.cantidad += Number(l.cantidad || 0); x.valor += Number(l.total || 0); x.compras.add(c.id)
+      if (!x.ultimo || c.fecha >= x.ultimo.fecha) x.ultimo = { fecha: c.fecha, precio: Number(l.precio_unitario || 0) }
+    }))
+    return Object.values(m).sort((a, b) => b.valor - a.valor)
+  })()
+  const nombrePeriodo = { semana: 'última semana', este_mes: 'este mes', mes: 'últimos 30 días', año: 'último año' }[historialPeriodo] || `${fechaCorta(historialDesde)} a ${fechaCorta(historialHasta)}`
 
   return (
     <div style={{ background: C.fondo, minHeight: '100vh', color: C.tinta }}>
@@ -1419,24 +1458,52 @@ export default function Compras() {
                 <option value="">Todos los proveedores</option>
                 {proveedores.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
               </select>
-              <div className="flex gap-1.5">{[['semana', 'Semana'], ['mes', 'Mes'], ['año', 'Año']].map(([id, t]) => chip(historialPeriodo === id, () => setHistorialPeriodo(id), t, id))}</div>
+              <div className="flex gap-1.5 flex-wrap">{[['semana', 'Semana'], ['este_mes', 'Este mes'], ['mes', '30 días'], ['año', 'Año'], ['fechas', 'Fechas']].map(([id, t]) => chip(historialPeriodo === id, () => setHistorialPeriodo(id), t, id))}</div>
+            </div>
+            {historialPeriodo === 'fechas' && (
+              <div className="flex flex-wrap gap-2 items-center">
+                <CampoFecha value={historialDesde} max={historialHasta} onChange={e => e.target.value && setHistorialDesde(e.target.value)} className="bg-white rounded-full px-4 min-h-[38px] text-[13.5px] font-bold" aria-label="Desde" />
+                <span className="text-[13px]" style={{ color: C.gris }}>a</span>
+                <CampoFecha value={historialHasta} min={historialDesde} max={obtenerFechaActual()} onChange={e => e.target.value && setHistorialHasta(e.target.value)} className="bg-white rounded-full px-4 min-h-[38px] text-[13.5px] font-bold" aria-label="Hasta" />
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2 items-center justify-between">
+              <input value={historialBuscar} onChange={e => setHistorialBuscar(e.target.value)} placeholder="Buscar producto o proveedor" aria-label="Buscar producto o proveedor"
+                className="bg-white rounded-full px-4 min-h-[38px] text-[14px] outline-none flex-1 min-w-[220px] max-w-[420px]" style={{ color: C.tinta }} />
+              <div className="flex gap-1.5 flex-wrap">{[['todas', 'Todas'], ['credito', 'A crédito'], ['pagada', 'Pagadas'], ['orden', 'Órdenes'], ['cancelada', 'Canceladas']].map(([id, t]) => chip(historialEstado === id, () => setHistorialEstado(id), t, 'e' + id))}</div>
             </div>
             <div className={tarjeta + ' flex flex-wrap justify-between items-center gap-3'}>
               <div>
-                <span className="text-[13px] font-bold" style={{ color: C.gris }}>{historialProveedor ? proveedores.find(p => p.id === historialProveedor)?.nombre : 'Todos los proveedores'} · {{ semana: 'última semana', mes: 'último mes', año: 'último año' }[historialPeriodo]}</span>
-                <span className="block"><b className="font-extrabold text-[24px] tabular-nums" style={titulo}>{$(historialTotal)}</b> <span className="text-[13px]" style={{ color: C.gris }}>· {historialCompras.filter(c => c.estado !== 'borrador' && c.estado !== 'cancelada').length} compras</span></span>
+                <span className="text-[13px] font-bold" style={{ color: C.gris }}>{historialProveedor ? proveedores.find(p => p.id === historialProveedor)?.nombre : 'Todos los proveedores'} · {nombrePeriodo}{textoBuscar ? ` · "${historialBuscar.trim()}"` : ''}</span>
+                <span className="block"><b className="font-extrabold text-[24px] tabular-nums" style={titulo}>{$(historialVista === 'producto' && textoBuscar ? historialPorProducto.reduce((s, x) => s + x.valor, 0) : historialTotal)}</b> <span className="text-[13px]" style={{ color: C.gris }}>· {historialValidas.length} compras</span></span>
               </div>
-              {historialProveedor && historialCompras.some(c => c.estado !== 'borrador' && c.estado !== 'cancelada') && (
-                <button onClick={() => setImprimiendo({ tipo: 'proveedor', proveedor: proveedores.find(p => p.id === historialProveedor), compras: historialCompras.filter(c => c.estado !== 'borrador' && c.estado !== 'cancelada'), periodo: historialPeriodo })}
+              <div className="flex gap-1.5 flex-wrap">{[['compras', 'Compras'], ['producto', 'Por producto']].map(([id, t]) => chip(historialVista === id, () => setHistorialVista(id), t, 'v' + id))}</div>
+              {historialProveedor && historialValidas.length > 0 && (
+                <button onClick={() => setImprimiendo({ tipo: 'proveedor', proveedor: proveedores.find(p => p.id === historialProveedor), compras: historialValidas, periodo: nombrePeriodo })}
                   className="px-4 min-h-[40px] rounded-xl text-[13.5px] font-bold" style={{ background: C.suave, color: C.tinta }}>Imprimir el rango</button>
               )}
               {historialProveedor && <button onClick={() => setEstadoCuenta({ id: historialProveedor, nombre: proveedores.find(p => p.id === historialProveedor)?.nombre || 'Proveedor' })}
                 className="px-4 min-h-[40px] rounded-xl text-[13.5px] font-bold" style={{ background: C.suave, color: C.tinta }}>Estado de cuenta</button>}
             </div>
-            {cargandoHistorial ? <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Cargando…</p>
-              : historialCompras.length === 0 ? <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Sin compras en este periodo</p> : (
+            {!cargandoHistorial && historialVista === 'producto' && (
+              historialPorProducto.length === 0 ? <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Sin productos comprados con estos filtros</p> : (
                 <div className={tarjeta + ' flex flex-col py-1.5'}>
-                  {historialCompras.map((c, i) => (
+                  {historialPorProducto.map((x, i) => (
+                    <div key={x.sku} className="py-2.5 flex justify-between gap-3 text-[14px]" style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
+                      <span className="min-w-0 leading-tight"><b>{x.nombre}</b>
+                        <span className="block text-[12.5px] tabular-nums" style={{ color: C.gris }}>{x.cantidad.toLocaleString('es-CO')} und · {x.compras.size} {x.compras.size === 1 ? 'compra' : 'compras'} · promedio {$(x.cantidad ? x.valor / x.cantidad : 0)} · última {$(x.ultimo?.precio)} el {fechaCorta(x.ultimo?.fecha)}</span>
+                      </span>
+                      <b className="tabular-nums shrink-0">{$(x.valor)}</b>
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
+            {cargandoHistorial ? <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Cargando…</p>
+              : historialVista === 'producto' ? null
+              : historialFiltradas.length === 0 ? <p className="text-sm py-10 text-center" style={{ color: C.gris }}>{historialCompras.length ? 'Ninguna compra con estos filtros' : 'Sin compras en este periodo'}</p> : (
+                <div className={tarjeta + ' flex flex-col py-1.5'}>
+                  {historialFiltradas.map((c, i) => (
                     <div key={c.id} style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
                       <button onClick={() => toggleExpandirHistorial(c)} className="w-full py-2.5 grid grid-cols-[84px_minmax(0,1fr)_auto_auto] gap-3 items-center text-left text-[14px]">
                         <b className="tabular-nums">{fechaCorta(c.fecha)}</b>

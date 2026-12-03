@@ -1,6 +1,7 @@
 'use client'
 import { useState } from 'react'
 import { C, titulo } from './Paneles'
+import EquilibrioDistri from './EquilibrioDistri'
 
 // Costos de una distribuidora (Distri Maissy): margen por producto, lo que deja
 // cada ruta, cartera por ruta y los datos que faltan. Ver lib/costos-distri.js.
@@ -13,7 +14,7 @@ const Pill = ({ tono = 'gris', children }) => <span className="inline-flex items
 const PARTES = [['mercancia', 'Mercancía', 'var(--rojo)'], ['repartir', 'Costo de distribución', '#E9A23B'], ['otros', 'Cambios y obsequios', '#8C877C'], ['deja', 'Utilidad', '#2E5E3A']]
 
 export default function CostosDistri({ d }) {
-  const [tab, setTab] = useState('prod')
+  const [tab, setTab] = useState('mes')
   const tot = d.filasRuta.reduce((s, r) => ({ ventas: s.ventas + r.ventas, mercancia: s.mercancia + r.mercancia, repartir: s.repartir + r.repartir, otros: s.otros + r.obsequios + r.perdidas, deja: s.deja + r.deja }), { ventas: 0, mercancia: 0, repartir: 0, otros: 0, deja: 0 })
   const bajos = d.filasProducto.filter(f => f.unidades > 0 && f.margenPct != null && f.margenPct < 20)
   const faltan = []
@@ -33,11 +34,13 @@ export default function CostosDistri({ d }) {
       </div>
 
       <div className="flex gap-1 bg-white rounded-full p-1 w-max max-w-full overflow-x-auto" role="tablist">
-        {[['prod', 'Por producto'], ['ruta', 'Por ruta'], ['calle', 'Cartera por ruta'], ['faltan', `Información pendiente${faltan.length ? ' · ' + faltan.length : ''}`]].map(([id, n]) => (
+        {[['mes', 'El mes'], ['prod', 'Por producto'], ['ruta', 'Por ruta'], ['calle', 'Cartera por ruta'], ['faltan', `Información pendiente${faltan.length ? ' · ' + faltan.length : ''}`]].map(([id, n]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className="rounded-full min-h-[40px] px-4 text-sm font-bold whitespace-nowrap"
             style={tab === id ? { background: C.tinta, color: '#fff' } : { color: C.gris }}>{n}</button>
         ))}
       </div>
+
+      {tab === 'mes' && <EquilibrioDistri />}
 
       {tab === 'prod' && (
         <div className={tarjeta + ' flex flex-col gap-2'}>
