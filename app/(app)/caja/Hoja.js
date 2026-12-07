@@ -4,16 +4,21 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { moverPlata } from '@/lib/finanzas'
+import { registrarGasto, registrarSeguridadSocial, nombreMes, mesAnterior } from '@/lib/salidas'
+import { registrarPagoObligacion, interesSugerido } from '@/lib/obligaciones'
+import { CLASIFICACION } from '@/lib/gastos'
 import InputDinero from '@/components/InputDinero'
 import CampoFecha from '@/components/CampoFecha'
 import { C, $, titulo, campo, campoEstilo, Campo, Boton } from '../gastos/ui'
+import { NuevaCategoria } from '../gastos/Categorias'
+import PorPagar from './PorPagar'
 
 // Hoja del día de una cuenta, como la lleva la auxiliar en su Excel: saldo
 // anterior, lo que entró, lo que salió, cuánto debería haber y el conteo.
 const BILLETES = [100000, 50000, 20000, 10000, 5000, 2000]
 const MONEDAS = [1000, 500, 200, 100, 50]
 const TIPO = {
-  gasto: 'Gasto', abono_proveedor: 'Pago a proveedor', nomina: 'Nómina', obligacion_pago: 'Obligación financiera', prestamo_empleado: 'Préstamo a empleado',
+  gasto: 'Gasto', abono_proveedor: 'Pago a proveedor', nomina: 'Nómina', obligacion_pago: 'Cuota de obligación', seguridad_social: 'Seguridad social', prestamo_empleado: 'Préstamo a empleado',
   interempresa: 'Entre empresas', base_despacho: 'Base de ruta', traslado: 'Traslado', ajuste: 'Ajuste', arqueo: 'Arqueo', retiro_socios: 'Retiro de socio',
   liquidacion: 'Liquidación de ruta', transferencia_ruta: 'Transferencia de ruta', venta: 'Venta de mostrador', abono_cartera: 'Abono de cartera',
 }
@@ -88,12 +93,22 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
   const grupo = [...new Map(otras.map(p => [p.empresa_grupo_id, p])).values()]
   const nombreEmpresa = (id) => (datos.empresas.find(e => e.id === id)?.nombre || '').replace(/ SAS$/i, '')
   const acciones = [
-    ['gasto', 'Gasto'], ['proveedor', 'Pago a proveedor'], ['prestamo', 'Préstamo o anticipo'], ['traslado', 'Traslado'],
-    ...grupo.map(p => ['otra:' + p.id, `Pago por ${nombreEmpresa(p.empresa_grupo_id) || p.nombre}`]), ['retiro', 'Retiro de socio'],
+    ['gasto', 'Gasto'], ['cuota', 'Cuota de obligación'], ['seguridad', 'Seguridad social'], ['proveedor', 'Pago a proveedor'],
+    ...grupo.map(p => ['otra:' + p.id, `Pago por ${nombreEmpresa(p.empresa_grupo_id) || p.nombre}`]),
+    ['prestamo', 'Préstamo o anticipo'], ['traslado', 'Traslado'], ['retiro', 'Retiro de socio'],
   ]
+  // Pagar algo de la lista del mes: abre el registro con sus datos y esta cuenta.
+  const pagar = (item) => {
+    setAviso('')
+    if (item.tipo === 'programado') setAccion({ id: 'gasto', pre: { categoria: item.ref.categoria, nota: item.ref.nombre, valor: item.ref.valor_variable ? '' : String(item.ref.valor), programadoId: item.ref.id } })
+    else if (item.tipo === 'cuota') setAccion({ id: 'cuota', pre: { obligacionId: item.ref.id } })
+    else if (item.tipo === 'pila') setAccion({ id: 'seguridad', pre: { periodo: item.ref.periodo } })
+    setTimeout(() => document.getElementById('registro-caja')?.scrollIntoView({ block: 'center' }), 120)
+  }
 
   return (
     <section className="flex flex-col gap-3" aria-label={`Hoja del día de ${cuenta.nombre}`}>
+      {datos.salidas && <PorPagar salidas={datos.salidas} cuenta={cuenta} datos={datos} usuario={usuario} onPagar={pagar} onCambio={onCambio} />}
       <div className="bg-white rounded-[18px] p-4 flex flex-col gap-3">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <h2 className="text-[21px] leading-[26px] font-extrabold m-0 first-letter:uppercase" style={titulo}>{cuenta.nombre} · {fechaLarga(fecha)}</h2>
@@ -106,12 +121,12 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
         </div>
         <div className="flex flex-wrap gap-1.5" role="group" aria-label="Registrar en esta cuenta">
           {acciones.map(([id, n]) => (
-            <button key={id} type="button" aria-pressed={accion === id} onClick={() => { setAviso(''); if (id === 'gasto') onGasto(); else setAccion(accion === id ? null : id) }}
+            <button key={id} type="button" aria-pressed={accion?.id === id} onClick={() => { setAviso(''); setAccion(accion?.id === id ? null : { id, pre: {} }) }}
               className="rounded-full min-h-[38px] px-3.5 text-[13.5px] font-bold"
-              style={accion === id ? { background: '#fff', color: C.tinta, boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { background: C.suave, color: C.tinta }}>+ {n}</button>
+              style={accion?.id === id ? { background: '#fff', color: C.tinta, boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { background: C.suave, color: C.tinta }}>+ {n}</button>
           ))}
         </div>
-        {accion && <Accion tipo={accion} cuenta={cuenta} datos={datos} fecha={fecha} usuario={usuario} nombreEmpresa={nombreEmpresa}
+        {accion && <Accion key={accion.id + JSON.stringify(accion.pre)} tipo={accion.id} pre={accion.pre} onMasOpciones={onGasto} onRecargar={onCambio} cuenta={cuenta} datos={datos} fecha={fecha} usuario={usuario} nombreEmpresa={nombreEmpresa}
           onCerrar={() => setAccion(null)} onListo={async (t) => { setAccion(null); setAviso(t); await onCambio() }} />}
         {aviso && <b className="text-[14px]" style={{ color: C.verde }}>{aviso}</b>}
       </div>
@@ -159,7 +174,7 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
           </div>
           {escrito && !cuadra && (
             <div className="flex flex-col gap-2">
-              <div className="grid gap-2 grid-cols-1 sm:grid-cols-2" role="radiogroup" aria-label="Qué hacer con la diferencia">
+              <div className="grid gap-2 grid-cols-1 min-[480px]:grid-cols-2" role="radiogroup" aria-label="Qué hacer con la diferencia">
                 {dif < 0 && (
                   <button type="button" role="radio" aria-checked={decision === 'cargo'} disabled={!encargado} onClick={() => setDecision('cargo')} className="rounded-xl px-3 py-2 text-left min-h-[56px] disabled:opacity-40"
                     style={decision === 'cargo' ? { background: '#fff', boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { background: C.suave }}>
@@ -231,21 +246,52 @@ function Denominaciones({ titulo: t, lista, conteo, setConteo }) {
 }
 
 // Registros rápidos desde la hoja: salen de esta cuenta con la fecha de la hoja.
-function Accion({ tipo, cuenta, datos, fecha, usuario, nombreEmpresa, onCerrar, onListo }) {
-  const [f, setF] = useState({ valor: '', nota: '', proveedorId: '', empleadoId: '', cuotas: '1', destino: '', socio: '' })
+const num = (v) => { const n = parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? n : 0 }
+function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, onCerrar, onListo, onMasOpciones, onRecargar }) {
+  const obligaciones = datos.salidas?.obligaciones || []
+  const sugerirCuota = (id) => {
+    const o = obligaciones.find(x => x.id === id)
+    if (!o) return { capital: '', intereses: '' }
+    const intereses = interesSugerido(o), total = Number(o.cuota) || 0
+    return { capital: total ? String(Math.max(0, Math.min(total - intereses, o.saldo))) : '', intereses: String(intereses) }
+  }
+  const [f, setF] = useState(() => ({
+    valor: pre.valor || '', nota: pre.nota || '', proveedorId: '', empleadoId: '', cuotas: '1', destino: '', socio: '',
+    categoria: pre.categoria || '', programadoId: pre.programadoId || null, foto: null,
+    obligacionId: pre.obligacionId || '', ...(pre.obligacionId ? sugerirCuota(pre.obligacionId) : { capital: '', intereses: '' }),
+    periodo: pre.periodo || mesAnterior(fecha.slice(0, 7)), planilla: '',
+  }))
+  const [creandoCat, setCreandoCat] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const otra = tipo.startsWith('otra:') ? datos.proveedores.find(p => p.id === tipo.slice(5)) : null
-  const valor = parseFloat(f.valor) || 0
+  const valor = tipo === 'cuota' ? num(f.capital) + num(f.intereses) : parseFloat(f.valor) || 0
   const empresaId = getEmpresaId()
   const provSel = datos.proveedores.find(p => p.id === f.proveedorId)
+  const oblSel = obligaciones.find(o => o.id === f.obligacionId)
+  const catSel = datos.cats.find(c => c.nombre === f.categoria)
+  const pilaPagada = (datos.salidas?.pila.pagos || []).filter(x => x.periodo === f.periodo)
 
   const guardar = async () => {
     if (!(valor > 0)) { setError('Escriba el valor.'); return }
     setGuardando(true); setError('')
     try {
-      if (tipo === 'proveedor' || otra) {
+      if (tipo === 'gasto') {
+        if (!f.categoria) throw new Error('Escoja la categoría.')
+        await registrarGasto({ fecha, categoria: f.categoria, descripcion: f.nota.trim(), valor, cuentaId: cuenta.id, programadoId: f.programadoId, foto: f.foto, usuario: usuario.nombre })
+        await onListo(`Gasto registrado: ${f.categoria}${f.nota.trim() ? ' · ' + f.nota.trim() : ''}, ${$(valor)}.`)
+      } else if (tipo === 'cuota') {
+        if (!oblSel) throw new Error('Escoja la obligación.')
+        const capital = num(f.capital), intereses = num(f.intereses)
+        if (capital > oblSel.saldo + 0.5) throw new Error(`El capital no puede pasar del saldo de ${$(oblSel.saldo)}.`)
+        await registrarPagoObligacion(oblSel, { fecha, capital, intereses, cuentaId: cuenta.id, usuario: usuario.nombre })
+        await onListo(`Cuota de ${oblSel.entidad} registrada: ${$(valor)} (capital ${$(capital)}, intereses ${$(intereses)}).`)
+      } else if (tipo === 'seguridad') {
+        if (!/^\d{4}-\d{2}$/.test(f.periodo)) throw new Error('Escoja el mes que cubre la planilla.')
+        await registrarSeguridadSocial({ periodo: f.periodo, fecha, valor, cuentaId: cuenta.id, planilla: f.planilla.trim(), notas: f.nota.trim(), usuario: usuario.nombre })
+        await onListo(`Seguridad social de ${nombreMes(f.periodo)} registrada: ${$(valor)}.`)
+      } else if (tipo === 'proveedor' || otra) {
         const prov = otra || provSel
         if (!prov) throw new Error('Escoja el proveedor.')
         if (otra && !f.nota.trim()) throw new Error('Escriba qué se pagó por la otra empresa.')
@@ -276,11 +322,34 @@ function Accion({ tipo, cuenta, datos, fecha, usuario, nombreEmpresa, onCerrar, 
     setGuardando(false)
   }
 
-  const titulos = { proveedor: 'Pago a proveedor', prestamo: 'Préstamo o anticipo a empleado', traslado: 'Traslado a otra cuenta', retiro: 'Retiro de socio' }
+  const titulos = { gasto: f.programadoId ? `Pago de ${f.nota || 'gasto programado'}` : 'Gasto', cuota: 'Cuota de obligación', seguridad: 'Seguridad social', proveedor: 'Pago a proveedor', prestamo: 'Préstamo o anticipo a empleado', traslado: 'Traslado a otra cuenta', retiro: 'Retiro de socio' }
+  const etiquetaNota = otra ? 'Qué se pagó' : tipo === 'gasto' ? 'Descripción' : 'Nota'
   return (
-    <div className="rounded-[16px] p-3.5 flex flex-col gap-3" style={{ background: C.fondo }}>
+    <div id="registro-caja" className="rounded-[16px] p-3.5 flex flex-col gap-3" style={{ background: C.fondo }}>
       <b className="text-[15px]">{otra ? `Pago por ${nombreEmpresa(otra.empresa_grupo_id)} desde ${cuenta.nombre}` : `${titulos[tipo]} desde ${cuenta.nombre}`}</b>
-      <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))' }}>
+      <div className="grid gap-2 grid-cols-1 min-[480px]:grid-cols-2 min-[480px]:[&>*:last-child:nth-child(odd)]:col-span-2">
+        {tipo === 'gasto' && (
+          <Campo etiqueta="Categoría">
+            <select value={creandoCat ? '__nueva' : f.categoria} onChange={e => { if (e.target.value === '__nueva') { setCreandoCat(true); return } setCreandoCat(false); setF({ ...f, categoria: e.target.value }) }} className={campo} style={campoEstilo}>
+              <option value="">Escoger</option>
+              {datos.cats.filter(c => c.estado || c.nombre === f.categoria).map(c => <option key={c.id} value={c.nombre}>{c.nombre}</option>)}
+              <option value="__nueva">Nueva categoría…</option>
+            </select>
+          </Campo>
+        )}
+        {tipo === 'cuota' && (
+          <div className="min-[480px]:col-span-2"><Campo etiqueta="Obligación">
+            <select value={f.obligacionId} onChange={e => setF({ ...f, obligacionId: e.target.value, ...sugerirCuota(e.target.value) })} className={campo} style={campoEstilo}>
+              <option value="">Escoger</option>
+              {obligaciones.map(o => <option key={o.id} value={o.id}>{o.entidad}{o.descripcion ? ` · ${o.descripcion}` : ''} · debe {$(o.saldo)}</option>)}
+            </select>
+          </Campo></div>
+        )}
+        {tipo === 'seguridad' && (
+          <Campo etiqueta="Mes que cubre">
+            <input type="month" value={f.periodo} max={fecha.slice(0, 7)} onChange={set('periodo')} className={campo} style={campoEstilo} />
+          </Campo>
+        )}
         {tipo === 'proveedor' && (
           <Campo etiqueta="Proveedor">
             <select value={f.proveedorId} onChange={set('proveedorId')} className={campo} style={campoEstilo}>
@@ -309,15 +378,32 @@ function Accion({ tipo, cuenta, datos, fecha, usuario, nombreEmpresa, onCerrar, 
           </Campo>
         )}
         {tipo === 'retiro' && <Campo etiqueta="A nombre de"><input value={f.socio} onChange={set('socio')} className={campo} style={campoEstilo} /></Campo>}
-        <Campo etiqueta="Valor"><InputDinero value={f.valor} onChange={set('valor')} placeholder="$" className={campo} style={campoEstilo} /></Campo>
-        <Campo etiqueta={otra ? 'Qué se pagó' : 'Nota'}><input value={f.nota} onChange={set('nota')} placeholder={otra ? 'Nómina de un empleado, EPM, maíz…' : 'Opcional'} className={campo} style={campoEstilo} /></Campo>
+        {tipo === 'cuota' ? (
+          <>
+            <Campo etiqueta="Capital"><InputDinero value={f.capital} onChange={set('capital')} placeholder="$" className={campo} style={campoEstilo} /></Campo>
+            <Campo etiqueta="Intereses"><InputDinero value={f.intereses} onChange={set('intereses')} placeholder="$" className={campo} style={campoEstilo} /></Campo>
+          </>
+        ) : <Campo etiqueta="Valor"><InputDinero value={f.valor} onChange={set('valor')} placeholder="$" className={campo} style={campoEstilo} /></Campo>}
+        {tipo === 'seguridad' && <Campo etiqueta="Número de planilla"><input value={f.planilla} onChange={set('planilla')} placeholder="Opcional" className={campo} style={campoEstilo} /></Campo>}
+        {tipo !== 'cuota' && <Campo etiqueta={etiquetaNota}><input value={f.nota} onChange={set('nota')} placeholder={otra ? 'Nómina de un empleado, EPM, maíz…' : tipo === 'gasto' ? 'Factura, proveedor o detalle' : 'Opcional'} className={campo} style={campoEstilo} /></Campo>}
       </div>
+      {tipo === 'gasto' && creandoCat && <NuevaCategoria cats={datos.cats} produce={datos.produce} onCancelar={() => setCreandoCat(false)} onCreada={async (n) => { setCreandoCat(false); setF(x => ({ ...x, categoria: n })); await onRecargar() }} />}
+      {tipo === 'gasto' && catSel && <span className="text-[13px]" style={{ color: C.gris }}>{catSel.tipo_costo ? `${CLASIFICACION[catSel.tipo_costo]?.nombre}: ${CLASIFICACION[catSel.tipo_costo]?.nota.toLowerCase()}` : 'Categoría sin clasificar: clasifíquela en Gastos, Categorías'}</span>}
+      {tipo === 'cuota' && oblSel && <span className="text-[13px]" style={{ color: C.gris }}>Total {$(valor)} · solo los intereses son gasto; el capital baja la deuda a {$(Math.max(0, oblSel.saldo - num(f.capital)))}</span>}
+      {tipo === 'seguridad' && <span className="text-[13px]" style={{ color: C.gris }}>{pilaPagada.length ? `Ya se registró ${$(pilaPagada.reduce((s, x) => s + Number(x.valor || 0), 0))} de ${nombreMes(f.periodo)}` : datos.salidas?.pila.estimado ? `Según la nómina, cerca de ${$(datos.salidas.pila.estimado)}` : ''}{(pilaPagada.length || datos.salidas?.pila.estimado) ? ' · ' : ''}No es gasto: ya está en el costo de la nómina</span>}
       {otra && <span className="text-[13px]" style={{ color: C.gris }}>{otra.saldo > 0 ? `Hoy se le debe a ${otra.nombre} ${$(otra.saldo)}` : otra.saldo < 0 ? `${otra.nombre} debe ${$(-otra.saldo)} a esta empresa` : `Cuenta con ${otra.nombre} en cero`}</span>}
       {tipo === 'proveedor' && provSel && <span className="text-[13px]" style={{ color: C.gris }}>{provSel.saldo > 0 ? `Saldo por pagar: ${$(provSel.saldo)}` : 'Sin saldo por pagar'}</span>}
       {error && <b className="text-[13.5px]" style={{ color: C.rojo }}>{error}</b>}
-      <div className="flex gap-2 flex-wrap">
-        <Boton tono="tinta" onClick={guardar} disabled={guardando}>{guardando ? 'Guardando…' : 'Registrar'}</Boton>
+      <div className="flex gap-2 flex-wrap items-center">
+        <Boton tono="tinta" onClick={guardar} disabled={guardando}>{guardando ? 'Guardando…' : valor > 0 ? `Registrar ${$(valor)}` : 'Registrar'}</Boton>
         <Boton onClick={onCerrar}>Cancelar</Boton>
+        {tipo === 'gasto' && (
+          <label className="rounded-xl min-h-[42px] px-4 text-sm font-bold flex items-center cursor-pointer" style={{ background: f.foto ? C.verdeF : C.suave, color: f.foto ? C.verde : C.tinta }}>
+            {f.foto ? 'Soporte adjunto' : 'Adjuntar soporte'}
+            <input type="file" accept="image/*" className="hidden" onChange={e => setF({ ...f, foto: e.target.files?.[0] || null })} />
+          </label>
+        )}
+        {tipo === 'gasto' && !f.programadoId && <button type="button" onClick={onMasOpciones} className="text-[13px] font-bold underline-offset-2 hover:underline" style={{ color: C.gris }}>Ruta, carro o pago mensual</button>}
       </div>
     </div>
   )

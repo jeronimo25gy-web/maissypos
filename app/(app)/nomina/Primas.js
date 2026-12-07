@@ -3,7 +3,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
-import { conAuxilio, conPrestaciones } from '@/lib/nomina'
+import { primaDe, tienePrima, semestrePrima } from '@/lib/nomina'
 import InputDinero from '@/components/InputDinero'
 import CampoFecha from '@/components/CampoFecha'
 import { C, $, titulo, campo, campoEstilo, Campo, Boton, Pill } from '../gastos/ui'
@@ -15,10 +15,6 @@ import { C, $, titulo, campo, campoEstilo, Campo, Boton, Pill } from '../gastos/
 // de lo variable (comisiones y horas extra) pagado en el semestre. Días y base
 // se pueden corregir antes de pagar. No es gasto en Finanzas: ya se provisiona
 // con cada nómina; aquí solo sale la plata de la cuenta.
-const dias360 = (a, b) => {
-  const [y1, m1, d1] = a.split('-').map(Number), [y2, m2, d2] = b.split('-').map(Number)
-  return (y2 - y1) * 360 + (m2 - m1) * 30 + (Math.min(d2, 30) - Math.min(d1, 30)) + 1
-}
 const fechaCorta = (f) => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' }) : ''
 const NOMBRE = { 1: 'Primer semestre', 2: 'Segundo semestre' }
 
@@ -28,7 +24,7 @@ export default function Primas({ base, usuario }) {
   const opciones = [[añoHoy, semHoy], semHoy === 2 ? [añoHoy, 1] : [añoHoy - 1, 2]]
   const [sel, setSel] = useState(`${añoHoy}-${semHoy}`)
   const [año, sem] = sel.split('-').map(Number)
-  const ini = `${año}-${sem === 1 ? '01-01' : '07-01'}`, fin = `${año}-${sem === 1 ? '06-30' : '12-30'}`
+  const { ini, fin } = semestrePrima(año, sem)
   const limite = `${año}-${sem === 1 ? (base?.p?.fecha_prima_1 || '06-30') : (base?.p?.fecha_prima_2 || '12-20')}`
   const [pagadas, setPagadas] = useState(null)
   const [variable, setVariable] = useState({})
@@ -62,12 +58,8 @@ export default function Primas({ base, usuario }) {
   if (!base || !pagadas) return <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Cargando…</p>
   const p = base.p
   const yaPagada = Object.fromEntries(pagadas.map(x => [x.empleado_id, x]))
-  const filas = base.empleados.filter(e => e.activo && conPrestaciones(e) && (!e.fecha_inicio || e.fecha_inicio <= fin)).map(e => {
-    const sal = Number(e.salario_base || 0)
-    const aux = conAuxilio(e, sal, p) ? Number(p.auxilio_transporte || 0) : 0
-    const varProm = Math.round(variable[e.id] || 0)
-    const desde = e.fecha_inicio && e.fecha_inicio > ini ? e.fecha_inicio : ini
-    const diasCalc = Math.max(0, Math.min(180, dias360(desde, fin)))
+  const filas = base.empleados.filter(e => e.activo && tienePrima(e, fin)).map(e => {
+    const { sal, aux, varProm, desde, dias: diasCalc } = primaDe(e, p, variable[e.id], ini, fin)
     const a = ajustes[e.id] || {}
     const dias = a.dias != null && a.dias !== '' ? Math.max(0, Math.min(180, parseInt(a.dias) || 0)) : diasCalc
     const baseMes = a.base != null && a.base !== '' ? Number(a.base) || 0 : sal + aux + varProm

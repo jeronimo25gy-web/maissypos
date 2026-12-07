@@ -1,4 +1,5 @@
 'use client'
+import { Children } from 'react'
 // Piezas de Gastos y Nómina (manual de marca).
 export const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)', rojoF: 'var(--rojo-suave)', amarillo: 'var(--acento)', ambar: '#8A5A00', ambarF: '#FFF4CC', verde: '#2E5E3A', verdeF: '#E6F0E8' }
 export const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
@@ -21,7 +22,14 @@ export function Kpi({ rotulo, valor, nota, rojo }) {
   )
 }
 
-export const Kpis = ({ children }) => <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))' }}>{children}</div>
+// Indicadores repartidos parejo: nunca queda una tarjeta sola en una fila.
+const COLUMNAS = { 1: 'grid-cols-1', 2: 'grid-cols-2', 3: 'grid-cols-1 min-[520px]:grid-cols-3', 4: 'grid-cols-2 lg:grid-cols-4', 6: 'grid-cols-2 md:grid-cols-3 xl:grid-cols-6' }
+export const Kpis = ({ children }) => {
+  const n = Children.toArray(children).length
+  return COLUMNAS[n]
+    ? <div className={'grid gap-2.5 ' + COLUMNAS[n]}>{children}</div>
+    : <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))' }}>{children}</div>
+}
 export const Tarjeta = ({ children, className = '' }) => <div className={'bg-white rounded-[18px] p-4 flex flex-col gap-3 min-w-0 ' + className}>{children}</div>
 export const H2 = ({ children }) => <h2 className="text-[21px] leading-[26px] font-extrabold" style={titulo}>{children}</h2>
 export const Nota = ({ children }) => <p className="text-[13px]" style={{ color: C.gris }}>{children}</p>

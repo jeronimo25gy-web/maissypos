@@ -7,6 +7,7 @@ import { puedeVerModulo } from '@/lib/permisos'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { PageHeader } from '@/components/ui'
 import { paginado } from '@/lib/paginar'
+import { cargarSalidasDelMes } from '@/lib/salidas'
 import { arqueoAlDia } from '../financiero/Arqueo'
 import { C, $, Pestanas, Pill } from '../gastos/ui'
 import Gastos from '../gastos/Gastos'
@@ -45,7 +46,11 @@ export default function Caja() {
       supabase.from('empleados').select('id, nombre, empresa_id, activo').eq('empresa_id', id).order('nombre'),
       supabase.from('proveedores').select('id, nombre, empresa_grupo_id, estado').eq('empresa_id', id).order('nombre'),
       supabase.from('facturas_proveedores').select('proveedor_id, total_pendiente').eq('empresa_id', id).eq('estado', 'pendiente'),
-      supabase.from('empresas').select('id, nombre'),
+      supabase.from('empresas').select('id, nombre, modelos'),
+    ])
+    const [salidas, { data: cats }] = await Promise.all([
+      cargarSalidasDelMes(obtenerFechaActual(), id).catch(() => null),
+      supabase.from('categorias_gasto').select('id, nombre, tipo_costo, estado').eq('empresa_id', id).eq('tipo', 'admin').order('nombre'),
     ])
     const saldoProv = {}
     ;(facturas || []).forEach(f => { saldoProv[f.proveedor_id] = (saldoProv[f.proveedor_id] || 0) + Number(f.total_pendiente || 0) })
@@ -58,7 +63,8 @@ export default function Caja() {
     setDatos({
       cuentas: lista, arqueos: arqueos || [], empleados: (empleados || []).map(e => ({ ...e })),
       proveedores: (proveedores || []).filter(p => p.estado !== false).map(p => ({ ...p, saldo: saldoProv[p.id] || 0 })),
-      empresas: empresas || [],
+      empresas: empresas || [], salidas, cats: cats || [],
+      produce: ((empresas || []).find(e => e.id === id)?.modelos || []).includes('produccion'),
     })
   }, [])
   useEffect(() => { if (usuario) cargar() }, [usuario, cargar])
@@ -89,7 +95,7 @@ export default function Caja() {
         {verCuentas && !datos && <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Cargando…</p>}
         {verCuentas && datos && (
           <>
-            <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))' }}>
+            <div className="grid gap-2.5 grid-cols-2 lg:grid-cols-4">
               <Resumen rotulo={enBancos ? 'Total en bancos' : 'Total en efectivo'} valor={$(total)} nota={`${cuentas.length} ${cuentas.length === 1 ? 'cuenta' : 'cuentas'}`} />
               <Resumen rotulo="Entró hoy" valor={(entraHoy ? '+' : '') + $(entraHoy)} />
               <Resumen rotulo="Salió hoy" valor={(saleHoy ? '−' : '') + $(saleHoy)} />

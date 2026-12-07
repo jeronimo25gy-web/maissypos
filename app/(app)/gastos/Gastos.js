@@ -11,8 +11,9 @@ import { CLASIFICACION, proximaFecha, cargarProgramados } from '@/lib/gastos'
 import { PageHeader } from '@/components/ui'
 import InputDinero from '@/components/InputDinero'
 import Exportar from '@/components/Exportar'
-import { C, $, fechaCorta, pct, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo, Segmento, Tabla, td } from './ui'
+import { C, $, fechaCorta, pct, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo, Segmento } from './ui'
 import CampoFecha from '@/components/CampoFecha'
+import { ClasificarCategoria, EditorCategorias, NuevaCategoria } from './Categorias'
 import { paginado } from '../../../lib/paginar'
 
 // Gastos de la empresa activa: registro con soporte, gastos programados,
@@ -37,7 +38,7 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
   const [datos, setDatos] = useState(null)
   const [form, setForm] = useState(() => ({ ...formVacio(hoy), cuentaId: cuentaInicial, fecha: fechaInicial || hoy }))
   const [guardando, setGuardando] = useState(false)
-  const [verCategorias, setVerCategorias] = useState(false)
+  const [creandoCat, setCreandoCat] = useState(false)
   const [filtro, setFiltro] = useState('')
 
   useEffect(() => {
@@ -81,6 +82,8 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
   const sinSoporte = vigentes.filter(g => !g.soporte_url).length
   const variacion = totalAnt ? (total - totalAnt) / totalAnt * 100 : null
   const lista = filtro ? datos.gastos.filter(g => g.categoria === filtro) : datos.gastos
+  const hayProgramados = datos.programados.length > 0
+  const usoCat = vigentes.reduce((m, g) => { m[g.categoria] = (m[g.categoria] || 0) + 1; return m }, {})
 
   const guardar = async () => {
     const valor = parseFloat(form.valor)
@@ -175,17 +178,18 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
             : <Kpi rotulo="Sin soporte" valor={sinSoporte} rojo={sinSoporte > 0} nota={sinSoporte ? 'Gastos sin foto de la factura' : 'Todos con soporte'} />}
         </Kpis>
 
-        <div className="grid gap-4 items-start" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))' }}>
+        <div className={'grid gap-4 items-start ' + (hayProgramados ? 'lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : '')}>
           <Tarjeta>
             <div className="flex justify-between items-center gap-2 flex-wrap">
               <H2>{form.programadoId ? 'Registrar gasto programado' : 'Registrar gasto'}</H2>
               {form.programadoId && <Boton onClick={() => setForm(formVacio(hoy))}>Cancelar</Boton>}
             </div>
-            <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))' }}>
+            <div className={'grid gap-2.5 grid-cols-1 min-[480px]:grid-cols-2 ' + (hayProgramados ? '' : 'lg:grid-cols-4')}>
               <Campo etiqueta="Categoría">
-                <select value={form.categoria} onChange={e => setForm({ ...form, categoria: e.target.value })} className={campo} style={campoEstilo}>
+                <select value={creandoCat ? '__nueva' : form.categoria} onChange={e => { if (e.target.value === '__nueva') { setCreandoCat(true); return } setCreandoCat(false); setForm({ ...form, categoria: e.target.value }) }} className={campo} style={campoEstilo}>
                   <option value="">Seleccione</option>
                   {datos.cats.filter(c => c.estado).map(c => <option key={c.id} value={c.nombre}>{c.nombre}</option>)}
+                  <option value="__nueva">Nueva categoría…</option>
                 </select>
               </Campo>
               <Campo etiqueta="Valor"><InputDinero value={form.valor} onChange={e => setForm({ ...form, valor: e.target.value })} placeholder="$" className={campo} style={campoEstilo} /></Campo>
@@ -197,15 +201,15 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
               </Campo>
               <Campo etiqueta="Fecha"><CampoFecha value={form.fecha} max={hoy} onChange={e => setForm({ ...form, fecha: e.target.value })} className={campo} style={campoEstilo} /></Campo>
             </div>
-            <Campo etiqueta="Descripción"><input value={form.descripcion} onChange={e => setForm({ ...form, descripcion: e.target.value })} placeholder="Factura, proveedor o detalle" className={campo} style={campoEstilo} /></Campo>
+            {creandoCat && <NuevaCategoria cats={datos.cats} produce={produce} onCancelar={() => setCreandoCat(false)} onCreada={async (n) => { setCreandoCat(false); await cargar(); setForm(f => ({ ...f, categoria: n })) }} />}
             {form.categoria && !clase[form.categoria] && (
               <div className="rounded-[14px] p-3 flex flex-col gap-2" style={{ background: C.ambarF }}>
                 <span className="text-[13px] font-bold" style={{ color: C.ambar }}>Clasifique “{form.categoria}” para que entre bien a Costos y Finanzas</span>
-                <ClasificarCategoria cat={datos.cats.find(c => c.nombre === form.categoria)} alCambiar={cargar} produce={produce} />
+                <span className="max-w-[320px]"><ClasificarCategoria cat={datos.cats.find(c => c.nombre === form.categoria)} alCambiar={cargar} produce={produce} /></span>
               </div>
             )}
-            {(esPrestamo(form.categoria) || datos.rutas.length > 0 || (datos.vehiculos.length > 0 && esDeCarro(form.categoria))) && (
-              <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))' }}>
+            <div className="grid gap-2.5 grid-cols-1 min-[480px]:grid-cols-2 min-[480px]:[&>*:last-child:nth-child(odd)]:col-span-2">
+                <Campo etiqueta="Descripción"><input value={form.descripcion} onChange={e => setForm({ ...form, descripcion: e.target.value })} placeholder="Factura, proveedor o detalle" className={campo} style={campoEstilo} /></Campo>
                 {esPrestamo(form.categoria) && (
                   <Campo etiqueta="Empleado (se descuenta en su nómina)">
                     <select value={form.empleadoId} onChange={e => setForm({ ...form, empleadoId: e.target.value })} className={campo} style={campoEstilo}>
@@ -255,10 +259,9 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
                     </>
                   )
                 })()}
-              </div>
-            )}
+            </div>
             {!form.programadoId && form.programar && (
-              <div className="grid gap-2.5 items-end" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+              <div className="grid gap-2.5 items-end grid-cols-1 min-[480px]:grid-cols-2">
                 <Campo etiqueta="Día de pago cada mes"><input inputMode="numeric" value={form.dia} onChange={e => setForm({ ...form, dia: e.target.value.replace(/\D/g, '').slice(0, 2) })} className={campo} style={campoEstilo} /></Campo>
                 <Segmento etiqueta="Valor" opciones={[[false, 'Valor fijo'], [true, 'Valor variable']]} valor={form.variable} onCambio={v => setForm({ ...form, variable: v })} />
               </div>
@@ -280,37 +283,43 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
             </div>
           </Tarjeta>
 
-          <Tarjeta>
-            <H2>Gastos programados</H2>
-            {datos.programados.length === 0
-              ? <Nota>Sin gastos programados</Nota>
-              : datos.programados.map(p => <Programado key={p.id} p={p} hoy={hoy} usar={usarProgramado} esAdmin={esAdmin} alCambiar={cargar} />)}
-          </Tarjeta>
+          {hayProgramados && (
+            <Tarjeta>
+              <H2>Pagos mensuales</H2>
+              <div className="flex flex-col">{datos.programados.map(p => <Programado key={p.id} p={p} hoy={hoy} usar={usarProgramado} esAdmin={esAdmin} alCambiar={cargar} />)}</div>
+            </Tarjeta>
+          )}
         </div>
 
-        <div className="grid gap-4 items-start" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))' }}>
+        <div className="grid gap-4 items-start lg:grid-cols-2">
           <Tarjeta>
-            <div className="flex justify-between items-center gap-2 flex-wrap">
+            <div className="grid gap-2 items-center grid-cols-1 sm:grid-cols-[auto_minmax(0,260px)] sm:justify-between">
               <H2>Por categoría</H2>
-              <Boton onClick={() => setVerCategorias(!verCategorias)}>{verCategorias ? 'Cerrar' : 'Administrar categorías'}</Boton>
+              <EditorCategorias cats={datos.cats} alCambiar={cargar} produce={produce} uso={usoCat} />
             </div>
-            {verCategorias && <AdministrarCategorias cats={datos.cats} alCambiar={cargar} produce={produce} />}
             {filasCat.length === 0 ? <Nota>Sin gastos en {nombreMes(mes)}.</Nota> : (
-              <Tabla columnas={['Categoría', { t: 'Clasificación', izq: true }, nombreMes(mes), nombreMes(mesAnterior(mes)), 'Variación']} min={520}>
-                {filasCat.map(f => {
+              <div className="flex flex-col">
+                {filasCat.map((f, i) => {
                   const v = f.ant ? (f.mes - f.ant) / f.ant * 100 : null
                   return (
-                    <tr key={f.nombre} onClick={() => setFiltro(filtro === f.nombre ? '' : f.nombre)} className="cursor-pointer" style={filtro === f.nombre ? { background: C.fondo } : {}}>
-                      <td style={td(true)}><b>{f.nombre}</b></td>
-                      <td style={td(true)}><Pill tono={f.clase ? 'gris' : 'ambar'}>{CLASIFICACION[f.clase]?.nombre || 'Sin clasificar'}</Pill></td>
-                      <td style={td()}>{$(f.mes)}</td>
-                      <td style={td()}>{f.ant ? $(f.ant) : '—'}</td>
-                      <td style={{ ...td(), color: v > 0 ? C.rojo : v < 0 ? C.verde : C.gris }}>{v == null ? '—' : pct(v)}</td>
-                    </tr>
+                    <button key={f.nombre} type="button" data-fila aria-pressed={filtro === f.nombre} onClick={() => setFiltro(filtro === f.nombre ? '' : f.nombre)}
+                      className="grid gap-3 items-start py-2.5 px-2 -mx-2 rounded-xl text-left" style={{ gridTemplateColumns: 'minmax(0,1fr) auto', borderTop: i ? `1px solid ${C.linea}` : 0, background: filtro === f.nombre ? C.fondo : undefined }}>
+                      <span className="min-w-0">
+                        <b className="block text-[14.5px] leading-tight break-words">{f.nombre}</b>
+                        <span className="text-[12.5px] font-bold" style={{ color: f.clase ? C.gris : C.ambar }}>{CLASIFICACION[f.clase]?.nombre || 'Sin clasificar'}</span>
+                      </span>
+                      <span className="text-right tabular-nums">
+                        <b className="block text-[15px]">{$(f.mes)}</b>
+                        <span className="text-[12.5px]" style={{ color: C.gris }}>{nombreMes(mesAnterior(mes)).slice(0, 3)} {f.ant ? $(f.ant) : '—'}{v != null ? <b style={{ color: v > 0 ? C.rojo : v < 0 ? C.verde : C.gris }}> · {pct(v)}</b> : ''}</span>
+                      </span>
+                    </button>
                   )
                 })}
-                <tr><td style={{ ...td(true), fontWeight: 800, borderBottom: 0, borderTop: `1.5px solid ${C.tinta}` }}>Total</td><td style={{ ...td(), borderBottom: 0, borderTop: `1.5px solid ${C.tinta}` }} /><td style={{ ...td(), fontWeight: 800, borderBottom: 0, borderTop: `1.5px solid ${C.tinta}` }}>{$(total)}</td><td style={{ ...td(), fontWeight: 800, borderBottom: 0, borderTop: `1.5px solid ${C.tinta}` }}>{$(totalAnt)}</td><td style={{ ...td(), fontWeight: 800, borderBottom: 0, borderTop: `1.5px solid ${C.tinta}` }}>{variacion == null ? '—' : pct(variacion)}</td></tr>
-              </Tabla>
+                <div className="flex justify-between gap-3 pt-2.5 mt-1 tabular-nums" style={{ borderTop: `1.5px solid ${C.tinta}` }}>
+                  <b>Total</b>
+                  <span className="text-right"><b className="block">{$(total)}</b><span className="text-[12.5px]" style={{ color: C.gris }}>{nombreMes(mesAnterior(mes)).slice(0, 3)} {$(totalAnt)}{variacion != null ? ` · ${pct(variacion)}` : ''}</span></span>
+                </div>
+              </div>
             )}
           </Tarjeta>
 
@@ -326,63 +335,6 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
             )}
           </Tarjeta>
         </div>
-      </div>
-    </div>
-  )
-}
-
-function ClasificarCategoria({ cat, alCambiar, produce }) {
-  const [ocupado, setOcupado] = useState(false)
-  if (!cat) return null
-  const opciones = Object.entries(CLASIFICACION).filter(([k]) => produce || k !== 'cif')
-  const cambiar = async (k) => {
-    setOcupado(true)
-    const { error } = await supabase.from('categorias_gasto').update({ tipo_costo: k }).eq('id', cat.id)
-    setOcupado(false)
-    if (error) { alert('No se pudo clasificar: ' + error.message); return }
-    alCambiar()
-  }
-  return (
-    <div className="flex gap-1 rounded-full p-1 flex-wrap w-max max-w-full bg-white" role="group" aria-label={`Clasificación de ${cat.nombre}`} style={ocupado ? { opacity: 0.5 } : {}}>
-      {opciones.map(([k, c]) => <button key={k} type="button" disabled={ocupado} aria-pressed={cat.tipo_costo === k} onClick={() => cambiar(k)} className="rounded-full min-h-[34px] px-3 text-[13px] font-bold"
-        style={cat.tipo_costo === k ? { color: C.tinta, boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { color: C.gris }}>{c.nombre}</button>)}
-    </div>
-  )
-}
-
-function AdministrarCategorias({ cats, alCambiar, produce }) {
-  const [nueva, setNueva] = useState('')
-  const [ocupado, setOcupado] = useState(false)
-  const crear = async () => {
-    const nombre = nueva.trim()
-    if (!nombre) return
-    if (cats.some(c => c.nombre.toLowerCase() === nombre.toLowerCase())) { alert('Esa categoría ya existe.'); return }
-    setOcupado(true)
-    const { error } = await supabase.from('categorias_gasto').insert({ empresa_id: getEmpresaId(), nombre, tipo: 'admin', estado: true })
-    setOcupado(false)
-    if (error) { alert('No se pudo crear: ' + error.message); return }
-    setNueva('')
-    alCambiar()
-  }
-  const activar = async (c) => {
-    const { error } = await supabase.from('categorias_gasto').update({ estado: !c.estado }).eq('id', c.id)
-    if (error) { alert('Error: ' + error.message); return }
-    alCambiar()
-  }
-  return (
-    <div className="rounded-[14px] p-3 flex flex-col gap-3" style={{ background: C.fondo }}>
-      {cats.map(c => (
-        <div key={c.id} className="flex flex-col gap-1.5 pb-2.5" style={{ borderBottom: `1px solid ${C.linea}`, opacity: c.estado ? 1 : 0.55 }}>
-          <div className="flex justify-between items-center gap-2">
-            <b className="text-sm">{c.nombre}</b>
-            <button type="button" onClick={() => activar(c)} className="text-[13px] font-bold" style={{ color: C.gris }}>{c.estado ? 'Desactivar' : 'Activar'}</button>
-          </div>
-          {c.estado && <ClasificarCategoria cat={c} alCambiar={alCambiar} produce={produce} />}
-        </div>
-      ))}
-      <div className="flex gap-2">
-        <input value={nueva} onChange={e => setNueva(e.target.value)} onKeyDown={e => e.key === 'Enter' && crear()} placeholder="Nueva categoría" className={campo} style={campoEstilo} />
-        <Boton tono="tinta" onClick={crear} disabled={ocupado || !nueva.trim()}>Crear</Boton>
       </div>
     </div>
   )
