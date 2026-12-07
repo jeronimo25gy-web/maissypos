@@ -734,7 +734,7 @@ export default function Liquidacion() {
   // guardado (devoluciones, plata, creditos, comprobantes) y solo se
   // reemplaza cuando se confirma de nuevo. Antes borraba la liquidacion de
   // una vez y, si el navegador se trababa, habia que digitar todo otra vez.
-  // Gerencia la reabre hasta 3 días después; los demás, con permiso de Gerencia.
+  // Gerencia la reabre cuando sea, con motivo; los demás, con permiso de Gerencia.
   // Queda registrado quién, por qué y cómo estaba (reabrir_liquidacion).
   const reabrirLiquidacion = async (motivo = '') => {
     setGuardando(true)
@@ -1504,14 +1504,10 @@ export default function Liquidacion() {
             const ultima = reaperturas[0]
             const aprobada = reaperturas.find(r => r.estado === 'aprobada')
             const solicitada = reaperturas.find(r => r.estado === 'solicitada')
-            const hoyStr = obtenerFechaActual()
-            const limite = (() => { const x = new Date(hoyStr + 'T12:00:00'); x.setDate(x.getDate() - 3); return x.toLocaleDateString('en-CA') })()
             const btn = 'px-3 min-h-[38px] rounded-xl text-[13px] font-bold bg-white disabled:opacity-50'
             if (aprobada) return <button onClick={() => reabrirLiquidacion()} disabled={guardando} className={btn} style={{ color: C.rojo }}>Reabrir · autorizó {aprobada.respondido_por || 'Gerencia'}</button>
             if (confirmadaHoy && ['admin', 'auxiliar'].includes(usuario?.rol)) return <button onClick={() => reabrirLiquidacion('')} disabled={guardando} className={btn} style={{ color: C.rojo }}>Corregir</button>
-            if (puedeAnular(usuario)) return despachoSel.fecha >= limite
-              ? <button onClick={() => setPedirMotivo({ modo: 'reabrir', motivo: '' })} disabled={guardando} className={btn} style={{ color: C.rojo }}>Reabrir liquidación</button>
-              : <span className="text-[13px] font-bold" style={{ color: C.gris }}>Confirmada hace más de 3 días: ya no se reabre</span>
+            if (puedeAnular(usuario)) return <button onClick={() => setPedirMotivo({ modo: 'reabrir', motivo: '' })} disabled={guardando} className={btn} style={{ color: C.rojo }}>Reabrir liquidación</button>
             if (solicitada) return <span className="text-[13px] font-bold px-3 py-2 rounded-xl" style={{ background: C.ambarF, color: C.ambar }}>Permiso para reabrir pedido · esperando a Gerencia</span>
             return <span className="flex items-center gap-2 flex-wrap">
               {ultima?.estado === 'rechazada' && <span className="text-[13px]" style={{ color: C.gris }}>{ultima.respondido_por || 'Gerencia'} rechazó la última solicitud</span>}
