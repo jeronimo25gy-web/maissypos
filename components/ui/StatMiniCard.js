@@ -8,8 +8,8 @@ const TONE_TEXT = {
 
 export default function StatMiniCard({ label, value, tone = 'default' }) {
   return (
-    <div className="bg-white rounded-2xl shadow-sm p-5 text-center">
-      <p className={`text-xl font-black ${TONE_TEXT[tone] || TONE_TEXT.default}`}>{value}</p>
+    <div className="bg-white rounded-2xl shadow-sm p-5 text-center min-w-0">
+      <span className="cifra-caja"><span className={`cifra font-black ${TONE_TEXT[tone] || TONE_TEXT.default}`} style={{ '--cifra-max': '20px' }}>{value}</span></span>
       <p className="text-xs text-gray-500 mt-1">{label}</p>
     </div>
   )

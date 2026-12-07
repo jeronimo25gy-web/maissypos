@@ -192,9 +192,9 @@ export default function InventarioProduccion() {
 
 function Tarjeta({ label, valor }) {
   return (
-    <div className="bg-white rounded-xl shadow-sm p-3 text-center">
+    <div className="bg-white rounded-xl shadow-sm p-3 text-center min-w-0">
       <p className="text-xs text-gray-400 mb-1">{label}</p>
-      <p className="text-xl font-black text-gray-800" style={{ fontVariantNumeric: 'tabular-nums' }}>{valor}</p>
+      <span className="cifra-caja"><span className="cifra font-black text-gray-800" style={{ '--cifra-max': '20px' }}>{valor}</span></span>
     </div>
   )
 }

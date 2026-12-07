@@ -21,7 +21,7 @@ const TONE_ICON_BG = {
 // trendDirection ('up'|'down') pinta trend como badge con flecha de color; si se omite, trend es texto gris plano (compatible con usos previos).
 export default function MetricCard({ label, value, trend, trendDirection, icon: Icon, tone = 'default', children }) {
   return (
-    <div className="bg-white rounded-2xl shadow-sm p-5">
+    <div className="bg-white rounded-2xl shadow-sm p-5 min-w-0">
       <div className="flex items-start justify-between mb-3">
         <p className="text-xs font-medium text-gray-500">{label}</p>
         {Icon && (
@@ -30,7 +30,7 @@ export default function MetricCard({ label, value, trend, trendDirection, icon: 
           </span>
         )}
       </div>
-      <p className={`text-2xl font-black ${TONE_TEXT[tone] || TONE_TEXT.default}`}>{value}</p>
+      <span className="cifra-caja"><span className={`cifra font-black ${TONE_TEXT[tone] || TONE_TEXT.default}`} style={{ '--cifra-max': '24px' }}>{value}</span></span>
       {trend && (
         trendDirection ? (
           <p className={`inline-flex items-center gap-1 text-xs font-semibold mt-1.5 ${trendDirection === 'up' ? 'text-green-600' : 'text-red-600'}`}>

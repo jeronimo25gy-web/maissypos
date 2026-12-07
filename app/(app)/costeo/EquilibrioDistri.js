@@ -128,7 +128,7 @@ function Tarjeta({ rotulo, valor, nota, rojo, oscura }) {
   return (
     <div className="rounded-[18px] p-3.5 flex flex-col gap-1 min-w-0" style={oscura ? { background: C.tinta, color: '#fff' } : { background: '#fff' }}>
       <span className="text-[13px] font-bold" style={{ color: oscura ? 'rgba(255,255,255,.72)' : C.gris }}>{rotulo}</span>
-      <b className="text-[24px] leading-tight tabular-nums" style={{ ...titulo, color: rojo ? '#FF8A80' : undefined }}>{valor}</b>
+      <span className="cifra-caja"><b className="cifra leading-tight tabular-nums" style={{ ...titulo, color: rojo ? '#FF8A80' : undefined, '--cifra-max': '24px' }}>{valor}</b></span>
       {nota && <span className="text-[13px]" style={{ color: oscura ? 'rgba(255,255,255,.72)' : C.gris }}>{nota}</span>}
     </div>
   )

@@ -201,7 +201,7 @@ function Cifra({ rotulo, valor, nota, oscura, rojo }) {
   return (
     <div className="rounded-[14px] p-3 flex flex-col gap-0.5 min-w-0" style={oscura ? { background: C.tinta, color: '#fff' } : { background: C.suave }}>
       <span className="text-[12.5px] font-bold" style={{ color: oscura ? 'rgba(255,255,255,.72)' : C.gris }}>{rotulo}</span>
-      <b className="text-[22px] leading-tight tabular-nums break-all" style={{ ...titulo, color: rojo ? '#FF8A80' : undefined }}>{valor}</b>
+      <span className="cifra-caja"><b className="cifra leading-tight tabular-nums" style={{ ...titulo, color: rojo ? '#FF8A80' : undefined, '--cifra-max': '22px' }}>{valor}</b></span>
       {nota && <span className="text-[12px]" style={{ color: oscura ? 'rgba(255,255,255,.72)' : C.gris }}>{nota}</span>}
     </div>
   )

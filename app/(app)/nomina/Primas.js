@@ -194,7 +194,7 @@ function Cifra({ rotulo, valor, nota, rojo }) {
   return (
     <div className="bg-white rounded-[18px] p-3.5 flex flex-col gap-1 min-w-0">
       <span className="text-[13px] font-bold" style={{ color: C.gris }}>{rotulo}</span>
-      <b className="text-[24px] leading-tight tabular-nums" style={{ ...titulo, color: rojo ? C.rojo : C.tinta }}>{valor}</b>
+      <span className="cifra-caja"><b className="cifra leading-tight tabular-nums" style={{ ...titulo, color: rojo ? C.rojo : C.tinta, '--cifra-max': '24px' }}>{valor}</b></span>
       {nota && <span className="text-[13px]" style={{ color: rojo ? C.rojo : C.gris }}>{nota}</span>}
     </div>
   )

@@ -6,7 +6,7 @@ import { getEmpresaId } from '@/lib/empresa'
 import { puedeAnular } from '@/lib/permisos'
 import { nombreMes, anularSeguridadSocial } from '@/lib/salidas'
 import InputDinero from '@/components/InputDinero'
-import { C, $, titulo, fechaCorta, Pill, Boton, campo, campoEstilo, Campo, Segmento } from '../gastos/ui'
+import { C, $, titulo, fechaCorta, Boton, campo, campoEstilo, Campo, Segmento } from '../gastos/ui'
 import { NuevaCategoria } from '../gastos/Categorias'
 
 // Lo que hay que pagar en el mes: gastos programados (arriendo, servicios),
@@ -21,7 +21,11 @@ export default function PorPagar({ salidas, datos, usuario, onPagar, onCambio })
   const vencidos = pendientes.filter(i => i.estado === 'vencido')
   const pagados = items.filter(i => i.estado === 'pagado')
   const suma = (l) => l.reduce((s, i) => s + Number(i.valor || 0), 0)
-  const vista = todo ? items : pendientes.slice(0, 6)
+  const proximos = pendientes.filter(i => i.estado !== 'vencido')
+  const vistaProximos = todo ? proximos : proximos.slice(0, 6)
+  const total = suma(pendientes) + suma(pagados)
+  const avance = total > 0 ? Math.round((suma(pagados) / total) * 100) : 0
+  const cuenta = (l) => `${l.length} ${l.length === 1 ? 'pago' : 'pagos'}`
 
   const anularPila = async (item) => {
     const pagos = salidas.pila.pagos.filter(x => x.periodo === item.ref.periodo)
@@ -32,42 +36,51 @@ export default function PorPagar({ salidas, datos, usuario, onPagar, onCambio })
     onCambio()
   }
 
+  const fila = (i, n, enRojo) => <Fila key={i.id} i={i} primera={n === 0} enRojo={enRojo} usuario={usuario} ocupado={ocupado} onPagar={onPagar} onAnular={anularPila} />
+
   return (
-    <div className="bg-white rounded-[18px] p-4 flex flex-col gap-3">
+    <div className="bg-white rounded-[18px] p-4 flex flex-col gap-4">
       <div className="flex flex-wrap justify-between items-center gap-2">
         <h2 className="text-[21px] leading-[26px] font-extrabold m-0 first-letter:uppercase" style={titulo}>Por pagar en {nombreMes(salidas.mes)}</h2>
         <Boton onClick={() => setProgramar(!programar)} aria-pressed={programar}>{programar ? 'Cerrar' : '+ Pago mensual'}</Boton>
       </div>
-      <div className="grid gap-2 grid-cols-1 min-[420px]:grid-cols-3">
-        <Cifra rotulo="Pendiente" valor={$(suma(pendientes))} nota={`${pendientes.length} ${pendientes.length === 1 ? 'pago' : 'pagos'}`} />
-        <Cifra rotulo="Vencido" valor={$(suma(vencidos))} nota={vencidos.length ? `${vencidos.length} ${vencidos.length === 1 ? 'pago' : 'pagos'}` : 'Nada vencido'} rojo={vencidos.length > 0} />
-        <Cifra rotulo="Pagado" valor={$(suma(pagados))} nota={`${pagados.length} ${pagados.length === 1 ? 'pago' : 'pagos'}`} />
-      </div>
+
+      {items.length > 0 && (
+        <div className="flex flex-col gap-1.5 min-w-0">
+          <span className="text-[13px] font-bold" style={{ color: C.gris }}>Pendiente del mes · {cuenta(pendientes)}</span>
+          <span className="cifra-caja"><b className="cifra leading-tight tabular-nums" style={{ ...titulo, color: C.tinta, '--cifra-max': '30px' }}>{$(suma(pendientes))}</b></span>
+          <span className="block h-1.5 rounded-full overflow-hidden mt-1" style={{ background: C.suave }} role="progressbar" aria-valuenow={avance} aria-valuemin={0} aria-valuemax={100} aria-label="Avance de pagos del mes">
+            <span className="block h-full rounded-full" style={{ width: `${avance}%`, background: C.verde }} />
+          </span>
+          <span className="text-[12.5px]" style={{ color: C.gris }}>Pagado {$(suma(pagados))} · {cuenta(pagados)}</span>
+        </div>
+      )}
+
       {programar && <Programar datos={datos} onListo={() => { setProgramar(false); onCambio() }} onRecargar={onCambio} />}
       {items.length === 0 && <span className="text-[13.5px]" style={{ color: C.gris }}>Sin pagos programados este mes</span>}
-      <div className="flex flex-col">
-        {vista.map((i, n) => {
-          const [tono, texto] = i.estado === 'pagado' ? ['verde', i.pagadoEl ? `Pagado ${fechaCorta(i.pagadoEl)}` : 'Pagado']
-            : i.estado === 'vencido' ? ['rojo', `Vencido ${fechaCorta(i.fecha)}`] : i.estado === 'hoy' ? ['ambar', 'Vence hoy'] : ['gris', `Vence ${fechaCorta(i.fecha)}`]
-          const desdeCaja = ['programado', 'cuota', 'pila'].includes(i.tipo)
-          return (
-            <div key={i.id} data-fila className="grid gap-3 items-center py-2.5" style={{ gridTemplateColumns: 'minmax(0,1fr) auto', borderTop: n ? `1px solid ${C.linea}` : 0, opacity: i.estado === 'pagado' ? 0.7 : 1 }}>
-              <span className="min-w-0 flex flex-col gap-1 items-start">
-                <b className="text-[14.5px] leading-tight break-words">{i.titulo}</b>
-                <span className="text-[12.5px]" style={{ color: C.gris }}>{i.detalle}</span>
-                <Pill tono={tono}>{texto}</Pill>
-              </span>
-              <span className="flex flex-col items-end gap-1.5">
-                <b className="tabular-nums text-[16px]">{i.estimado ? '≈ ' : ''}{$(i.valor)}</b>
-                {i.estado !== 'pagado' && desdeCaja && <Boton tono="tinta" className="!min-h-[36px] !px-4 !text-[13px]" onClick={() => onPagar(i)}>Pagar</Boton>}
-                {i.estado !== 'pagado' && i.href && <Link href={i.href} className="rounded-xl min-h-[36px] px-4 text-[13px] font-bold inline-flex items-center" style={{ background: C.suave, color: C.tinta }}>Ir a Nómina</Link>}
-                {i.estado === 'pagado' && i.tipo === 'pila' && puedeAnular(usuario) && <button type="button" disabled={ocupado} onClick={() => anularPila(i)} className="text-[13px] font-bold" style={{ color: C.gris }}>Anular</button>}
-              </span>
-            </div>
-          )
-        })}
-      </div>
-      {(pagados.length > 0 || pendientes.length > 6) && (
+
+      {vencidos.length > 0 && (
+        <div className="rounded-[14px] px-3 py-2.5 flex flex-col" style={{ background: C.rojoF }}>
+          <b className="text-[13px] pb-1" style={{ color: C.rojo }}>Vencido · {$(suma(vencidos))}</b>
+          {vencidos.map((i, n) => fila(i, n, true))}
+        </div>
+      )}
+
+      {vistaProximos.length > 0 && (
+        <div className="flex flex-col">
+          <span className="text-[13px] font-bold pb-1" style={{ color: C.gris }}>Próximos</span>
+          {vistaProximos.map((i, n) => fila(i, n))}
+        </div>
+      )}
+
+      {todo && pagados.length > 0 && (
+        <div className="flex flex-col">
+          <span className="text-[13px] font-bold pb-1" style={{ color: C.gris }}>Pagados</span>
+          {pagados.map((i, n) => fila(i, n))}
+        </div>
+      )}
+
+      {(pagados.length > 0 || proximos.length > 6) && (
         <button type="button" onClick={() => setTodo(!todo)} className="self-start rounded-lg min-h-[34px] px-3 text-[13px] font-bold" style={{ background: C.suave }}>
           {todo ? 'Ver solo lo pendiente' : `Ver todo el mes (${items.length})`}
         </button>
@@ -76,14 +89,55 @@ export default function PorPagar({ salidas, datos, usuario, onPagar, onCambio })
   )
 }
 
-function Cifra({ rotulo, valor, nota, rojo }) {
-  return (
-    <div className="rounded-[14px] p-3 flex flex-col gap-0.5 min-w-0" style={{ background: C.suave }}>
-      <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>{rotulo}</span>
-      <b className="text-[22px] leading-tight tabular-nums break-all" style={{ ...titulo, color: rojo ? C.rojo : C.tinta }}>{valor}</b>
-      {nota && <span className="text-[12px]" style={{ color: C.gris }}>{nota}</span>}
-    </div>
+// Una fila compacta: nombre y fecha a la izquierda, valor a la derecha.
+// Los vencidos llevan botón Pagar; los demás se abren tocando la fila.
+function Fila({ i, primera, enRojo, usuario, ocupado, onPagar, onAnular }) {
+  const pagado = i.estado === 'pagado'
+  const desdeCaja = ['programado', 'cuota', 'pila'].includes(i.tipo)
+  const cuando = pagado ? (i.pagadoEl ? `Pagado ${fechaCorta(i.pagadoEl)}` : 'Pagado')
+    : i.estado === 'vencido' ? `Venció ${fechaCorta(i.fecha)}` : i.estado === 'hoy' ? 'Vence hoy' : fechaCorta(i.fecha)
+  const colorCuando = pagado ? C.verde : i.estado === 'vencido' ? C.rojo : i.estado === 'hoy' ? C.ambar : C.gris
+  const borde = primera ? 0 : `1px solid ${enRojo ? 'rgba(0,0,0,.08)' : C.linea}`
+
+  const izquierda = (
+    <span className="min-w-0 flex flex-col gap-0.5">
+      <span className="text-[14.5px] font-bold leading-tight break-words">{i.titulo}</span>
+      <span className="text-[12.5px] leading-snug" style={{ color: C.gris }}>
+        <span className="font-bold" style={{ color: colorCuando }}>{cuando}</span>{i.detalle ? ` · ${i.detalle}` : ''}
+      </span>
+    </span>
   )
+  const monto = <b className="tabular-nums text-[15px] whitespace-nowrap">{i.estimado ? '≈ ' : ''}{$(i.valor)}</b>
+  const flecha = <span aria-hidden="true" className="text-[18px] leading-none" style={{ color: C.gris }}>›</span>
+  const clase = 'grid gap-3 items-center py-2.5 w-full text-left'
+  const estilo = { gridTemplateColumns: 'minmax(0,1fr) auto', borderTop: borde, opacity: pagado ? 0.7 : 1 }
+
+  if (pagado) {
+    return (
+      <div data-fila className={clase} style={estilo}>
+        {izquierda}
+        <span className="flex flex-col items-end gap-1">
+          {monto}
+          {i.tipo === 'pila' && puedeAnular(usuario) && <button type="button" disabled={ocupado} onClick={() => onAnular(i)} className="text-[13px] font-bold" style={{ color: C.gris }}>Anular</button>}
+        </span>
+      </div>
+    )
+  }
+  if (enRojo && desdeCaja) {
+    return (
+      <div data-fila className={clase} style={estilo}>
+        {izquierda}
+        <span className="flex items-center gap-2">{monto}<Boton tono="tinta" className="!min-h-[34px] !px-3.5 !text-[13px]" onClick={() => onPagar(i)}>Pagar</Boton></span>
+      </div>
+    )
+  }
+  if (i.href) {
+    return <Link data-fila href={i.href} className={clase} style={estilo} aria-label={`${i.titulo}: ir a Nómina`}>{izquierda}<span className="flex items-center gap-2">{monto}{flecha}</span></Link>
+  }
+  if (desdeCaja) {
+    return <button data-fila type="button" onClick={() => onPagar(i)} className={clase} style={estilo} aria-label={`Pagar ${i.titulo}`}>{izquierda}<span className="flex items-center gap-2">{monto}{flecha}</span></button>
+  }
+  return <div data-fila className={clase} style={estilo}>{izquierda}{monto}</div>
 }
 
 // Pago que se repite cada mes (arriendo, internet, vigilancia…).

@@ -232,7 +232,7 @@ function Dato({ rotulo, valor, href, children }) {
   return (
     <Link href={href} className="min-w-0 block">
       <span className="block text-[13.5px] font-bold" style={{ color: C.suaveHeroe }}>{rotulo}</span>
-      <span className="block font-extrabold text-[24px] leading-7 tabular-nums truncate" style={titulo}>{valor}</span>
+      <span className="cifra-caja"><span className="cifra font-extrabold leading-7 tabular-nums" style={{ ...titulo, '--cifra-max': '24px' }}>{valor}</span></span>
       {children}
     </Link>
   )
