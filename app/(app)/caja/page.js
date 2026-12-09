@@ -48,9 +48,10 @@ export default function Caja() {
       supabase.from('facturas_proveedores').select('proveedor_id, total_pendiente').eq('empresa_id', id).eq('estado', 'pendiente'),
       supabase.from('empresas').select('id, nombre, modelos'),
     ])
-    const [salidas, { data: cats }] = await Promise.all([
+    const [salidas, { data: cats }, { data: vehiculos }] = await Promise.all([
       cargarSalidasDelMes(obtenerFechaActual(), id).catch(() => null),
-      supabase.from('categorias_gasto').select('id, nombre, tipo_costo, estado').eq('empresa_id', id).eq('tipo', 'admin').order('nombre'),
+      supabase.from('categorias_gasto').select('id, nombre, tipo_costo, estado, de_vehiculo').eq('empresa_id', id).eq('tipo', 'admin').order('nombre'),
+      supabase.from('vehiculos').select('id, placa, marca, ruta_id, estado').eq('empresa_id', id).order('placa'),
     ])
     const saldoProv = {}
     ;(facturas || []).forEach(f => { saldoProv[f.proveedor_id] = (saldoProv[f.proveedor_id] || 0) + Number(f.total_pendiente || 0) })
@@ -63,7 +64,7 @@ export default function Caja() {
     setDatos({
       cuentas: lista, arqueos: arqueos || [], empleados: (empleados || []).map(e => ({ ...e })),
       proveedores: (proveedores || []).filter(p => p.estado !== false).map(p => ({ ...p, saldo: saldoProv[p.id] || 0 })),
-      empresas: empresas || [], salidas, cats: cats || [],
+      empresas: empresas || [], salidas, cats: cats || [], vehiculos: (vehiculos || []).filter(v => v.estado !== 'inactivo' && v.estado !== false),
       produce: ((empresas || []).find(e => e.id === id)?.modelos || []).includes('produccion'),
     })
   }, [])

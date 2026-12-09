@@ -7,6 +7,20 @@ import { C, Boton, campo, campoEstilo, Campo } from './ui'
 
 // Categorías de gastos de la empresa activa: crear, renombrar, clasificar
 // (para Costos y Finanzas) y desactivar, con selectores.
+// "Es de un vehículo": al registrar el gasto se escoge el carro y suma a su costo en Vehículos.
+export function OpcionVehiculo({ valor, onCambio }) {
+  return (
+    <button type="button" role="switch" aria-checked={!!valor} onClick={() => onCambio(!valor)}
+      className="self-start flex items-center gap-2.5 rounded-xl px-3 min-h-[42px] text-[14px] font-bold bg-white"
+      style={valor ? { color: C.tinta, boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { color: C.gris, boxShadow: `inset 0 0 0 1.5px ${C.linea}` }}>
+      <span className="relative w-8 h-[18px] rounded-full shrink-0" style={{ background: valor ? C.tinta : C.linea }}>
+        <span className="absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white transition-all" style={{ left: valor ? 16 : 2 }} />
+      </span>
+      Es de un vehículo
+    </button>
+  )
+}
+
 const opcionesDe = (produce) => Object.entries(CLASIFICACION).filter(([k]) => produce || k !== 'cif')
 
 export function SelectClasificacion({ valor, onCambio, produce, disabled, ...props }) {
@@ -37,6 +51,7 @@ export function ClasificarCategoria({ cat, alCambiar, produce }) {
 export function NuevaCategoria({ cats, produce, onCreada, onCancelar }) {
   const [nombre, setNombre] = useState('')
   const [clase, setClase] = useState('')
+  const [deVehiculo, setDeVehiculo] = useState(false)
   const [ocupado, setOcupado] = useState(false)
   const [error, setError] = useState('')
   const crear = async () => {
@@ -46,10 +61,10 @@ export function NuevaCategoria({ cats, produce, onCreada, onCancelar }) {
     const igual = cats.find(c => c.nombre.toLowerCase() === n.toLowerCase())
     if (igual) { setError(igual.estado ? 'Esa categoría ya existe.' : 'Esa categoría existe desactivada; actívela en Categorías.'); return }
     setOcupado(true); setError('')
-    const { error: e } = await supabase.from('categorias_gasto').insert({ empresa_id: getEmpresaId(), nombre: n, tipo: 'admin', estado: true, tipo_costo: clase })
+    const { error: e } = await supabase.from('categorias_gasto').insert({ empresa_id: getEmpresaId(), nombre: n, tipo: 'admin', estado: true, tipo_costo: clase, de_vehiculo: deVehiculo })
     setOcupado(false)
     if (e) { setError('No se pudo crear: ' + e.message); return }
-    setNombre(''); setClase('')
+    setNombre(''); setClase(''); setDeVehiculo(false)
     onCreada?.(n)
   }
   return (
@@ -59,6 +74,7 @@ export function NuevaCategoria({ cats, produce, onCreada, onCancelar }) {
           <input value={nombre} onChange={e => setNombre(e.target.value)} onKeyDown={e => e.key === 'Enter' && crear()} placeholder="Nombre" className={campo} style={campoEstilo} autoFocus />
         </Campo>
         <Campo etiqueta="Clasificación"><SelectClasificacion valor={clase} onCambio={setClase} produce={produce} /></Campo>
+        <span className="min-[480px]:col-span-2 flex"><OpcionVehiculo valor={deVehiculo} onCambio={setDeVehiculo} /></span>
         <span className="flex gap-2 min-[480px]:col-span-2">
           <Boton tono="tinta" onClick={crear} disabled={ocupado}>{ocupado ? 'Creando…' : 'Crear'}</Boton>
           {onCancelar && <Boton onClick={onCancelar}>Cancelar</Boton>}
@@ -80,9 +96,9 @@ export function EditorCategorias({ cats, alCambiar, produce, uso = {} }) {
   const escoger = (id) => {
     setSelId(id); setError('')
     const c = cats.find(x => x.id === id)
-    setF(c ? { nombre: c.nombre, tipo_costo: c.tipo_costo || '', estado: c.estado } : null)
+    setF(c ? { nombre: c.nombre, tipo_costo: c.tipo_costo || '', estado: c.estado, de_vehiculo: !!c.de_vehiculo } : null)
   }
-  const cambio = sel && f && (f.nombre.trim() !== sel.nombre || (f.tipo_costo || null) !== (sel.tipo_costo || null) || f.estado !== sel.estado)
+  const cambio = sel && f && (f.nombre.trim() !== sel.nombre || (f.tipo_costo || null) !== (sel.tipo_costo || null) || f.estado !== sel.estado || f.de_vehiculo !== !!sel.de_vehiculo)
   const guardar = async () => {
     if (!f.nombre.trim()) { setError('Escriba el nombre.'); return }
     setOcupado(true); setError('')
@@ -91,8 +107,8 @@ export function EditorCategorias({ cats, alCambiar, produce, uso = {} }) {
         const { error: e } = await supabase.rpc('renombrar_categoria_gasto', { p_id: sel.id, p_nombre: f.nombre.trim() })
         if (e) throw e
       }
-      if ((f.tipo_costo || null) !== (sel.tipo_costo || null) || f.estado !== sel.estado) {
-        const { error: e } = await supabase.from('categorias_gasto').update({ tipo_costo: f.tipo_costo || null, estado: f.estado }).eq('id', sel.id)
+      if ((f.tipo_costo || null) !== (sel.tipo_costo || null) || f.estado !== sel.estado || f.de_vehiculo !== !!sel.de_vehiculo) {
+        const { error: e } = await supabase.from('categorias_gasto').update({ tipo_costo: f.tipo_costo || null, estado: f.estado, de_vehiculo: f.de_vehiculo }).eq('id', sel.id)
         if (e) throw e
       }
       setSelId(''); setF(null)
@@ -106,7 +122,7 @@ export function EditorCategorias({ cats, alCambiar, produce, uso = {} }) {
         <option value="">{`Categorías (${activas.length})`}</option>
         <option value="__nueva">Nueva categoría…</option>
         <optgroup label="Activas">
-          {activas.map(c => <option key={c.id} value={c.id}>{c.nombre}{c.tipo_costo ? '' : ' · sin clasificar'}</option>)}
+          {activas.map(c => <option key={c.id} value={c.id}>{c.nombre}{c.de_vehiculo ? ' · vehículo' : ''}{c.tipo_costo ? '' : ' · sin clasificar'}</option>)}
         </optgroup>
         {inactivas.length > 0 && <optgroup label="Desactivadas">{inactivas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</optgroup>}
       </select>
@@ -121,6 +137,7 @@ export function EditorCategorias({ cats, alCambiar, produce, uso = {} }) {
                 <option value="si">Activa</option><option value="no">Desactivada</option>
               </select>
             </Campo>
+            <span className="min-[480px]:col-span-3 flex"><OpcionVehiculo valor={f.de_vehiculo} onCambio={v => setF({ ...f, de_vehiculo: v })} /></span>
             <span className="flex gap-2 min-[480px]:col-span-3">
               <Boton tono="tinta" onClick={guardar} disabled={ocupado || !cambio}>{ocupado ? 'Guardando…' : 'Guardar'}</Boton>
               <Boton onClick={() => escoger('')}>Cerrar</Boton>

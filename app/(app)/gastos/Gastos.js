@@ -7,7 +7,7 @@ import { getEmpresaId } from '@/lib/empresa'
 import { puedeVerModulo, puedeAnular } from '@/lib/permisos'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { subirSoporte, verSoporte } from '@/lib/soportes'
-import { CLASIFICACION, proximaFecha, cargarProgramados } from '@/lib/gastos'
+import { CLASIFICACION, proximaFecha, cargarProgramados, esDeVehiculo } from '@/lib/gastos'
 import { PageHeader } from '@/components/ui'
 import InputDinero from '@/components/InputDinero'
 import Exportar from '@/components/Exportar'
@@ -25,7 +25,6 @@ const NOMBRE_MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'juli
 const nombreMes = (mes) => NOMBRE_MES[Number(mes.slice(5, 7)) - 1]
 const esPrestamo = (cat) => (cat || '').toLowerCase().includes('restamo')
 // Gastos que pueden ser de un carro: se puede escoger cuál y suma a su costo en Vehículos.
-const esDeCarro = (cat) => /transporte|veh[ií]culo|gasolin|combustib|mantenimiento/i.test(cat || '')
 const esMantenimiento = (cat) => /mantenimiento/i.test(cat || '')
 const formVacio = (hoy) => ({ fecha: hoy, categoria: '', descripcion: '', valor: '', cuentaId: '', empleadoId: '', rutaId: '', vehiculoId: '', mantTipo: '', mantKm: '', foto: null, programar: false, dia: String(Number(hoy.slice(8, 10))), variable: false, programadoId: null })
 
@@ -54,7 +53,7 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
     const [{ data: gastos }, { data: previos }, { data: cats }, { data: cuentas }, { data: empleados }, { data: rutas }, programados, { data: vehiculos }] = await Promise.all([
       paginado(() => supabase.from('gastos_admin').select('*, rutas(nombre), cuentas(nombre)').eq('empresa_id', id).gte('fecha', `${mes}-01`).lte('fecha', finDeMes(mes)).order('fecha', { ascending: false }).order('created_at', { ascending: false })),
       paginado(() => supabase.from('gastos_admin').select('categoria, valor').eq('empresa_id', id).eq('anulado', false).gte('fecha', `${ant}-01`).lte('fecha', finDeMes(ant))),
-      supabase.from('categorias_gasto').select('id, nombre, tipo_costo, estado').eq('empresa_id', id).eq('tipo', 'admin').order('nombre'),
+      supabase.from('categorias_gasto').select('id, nombre, tipo_costo, estado, de_vehiculo').eq('empresa_id', id).eq('tipo', 'admin').order('nombre'),
       supabase.from('cuentas').select('id, nombre').eq('empresa_id', id).eq('estado', true).order('tipo').order('nombre'),
       supabase.from('empleados').select('id, nombre').eq('empresa_id', id).eq('activo', true).order('nombre'),
       supabase.from('rutas').select('id, nombre').eq('empresa_id', id).eq('estado', true).order('nombre'),
@@ -223,14 +222,14 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
                     <select value={form.rutaId} onChange={e => {
                       // El carro de la ruta queda puesto si el gasto es de transporte.
                       const carro = datos.vehiculos.find(v => v.ruta_id && v.ruta_id === e.target.value)
-                      setForm({ ...form, rutaId: e.target.value, vehiculoId: form.vehiculoId || (esDeCarro(form.categoria) && carro ? carro.id : '') })
+                      setForm({ ...form, rutaId: e.target.value, vehiculoId: form.vehiculoId || (esDeVehiculo(form.categoria, datos.cats) && carro ? carro.id : '') })
                     }} className={campo} style={campoEstilo}>
                       <option value="">Sin asignar a una ruta</option>
                       {datos.rutas.map(r => <option key={r.id} value={r.id}>{r.nombre}</option>)}
                     </select>
                   </Campo>
                 )}
-                {datos.vehiculos.length > 0 && esDeCarro(form.categoria) && (
+                {datos.vehiculos.length > 0 && esDeVehiculo(form.categoria, datos.cats) && (
                   <Campo etiqueta="Carro (gasolina, seguro, parqueadero…)">
                     <select value={form.vehiculoId} onChange={e => {
                       // El gasto de un carro lo asume la ruta de ese carro.

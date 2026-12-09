@@ -257,7 +257,7 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
   }
   const [f, setF] = useState(() => ({
     valor: pre.valor || '', nota: pre.nota || '', proveedorId: '', empleadoId: '', cuotas: '1', destino: '', socio: '',
-    categoria: pre.categoria || '', programadoId: pre.programadoId || null, foto: null,
+    categoria: pre.categoria || '', vehiculoId: '', programadoId: pre.programadoId || null, foto: null,
     obligacionId: pre.obligacionId || '', ...(pre.obligacionId ? sugerirCuota(pre.obligacionId) : { capital: '', intereses: '' }),
     periodo: pre.periodo || mesAnterior(fecha.slice(0, 7)), planilla: '',
   }))
@@ -279,7 +279,9 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
     try {
       if (tipo === 'gasto') {
         if (!f.categoria) throw new Error('Escoja la categoría.')
-        await registrarGasto({ fecha, categoria: f.categoria, descripcion: f.nota.trim(), valor, cuentaId: cuenta.id, programadoId: f.programadoId, foto: f.foto, usuario: usuario.nombre })
+        if (catSel?.de_vehiculo && (datos.vehiculos || []).length && !f.vehiculoId) throw new Error('Escoja el vehículo.')
+        const veh = catSel?.de_vehiculo ? (datos.vehiculos || []).find(v => v.id === f.vehiculoId) : null
+        await registrarGasto({ fecha, categoria: f.categoria, descripcion: f.nota.trim(), valor, cuentaId: cuenta.id, vehiculoId: veh?.id || null, rutaId: veh?.ruta_id || null, programadoId: f.programadoId, foto: f.foto, usuario: usuario.nombre })
         await onListo(`Gasto registrado: ${f.categoria}${f.nota.trim() ? ' · ' + f.nota.trim() : ''}, ${$(valor)}.`)
       } else if (tipo === 'cuota') {
         if (!oblSel) throw new Error('Escoja la obligación.')
@@ -334,6 +336,14 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
               <option value="">Escoger</option>
               {datos.cats.filter(c => c.estado || c.nombre === f.categoria).map(c => <option key={c.id} value={c.nombre}>{c.nombre}</option>)}
               <option value="__nueva">Nueva categoría…</option>
+            </select>
+          </Campo>
+        )}
+        {tipo === 'gasto' && catSel?.de_vehiculo && (datos.vehiculos || []).length > 0 && (
+          <Campo etiqueta="Vehículo">
+            <select value={f.vehiculoId} onChange={set('vehiculoId')} className={campo} style={campoEstilo}>
+              <option value="">Escoger</option>
+              {datos.vehiculos.map(v => <option key={v.id} value={v.id}>{v.placa}{v.marca ? ` · ${v.marca}` : ''}</option>)}
             </select>
           </Campo>
         )}

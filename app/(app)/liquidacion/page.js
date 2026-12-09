@@ -1,5 +1,6 @@
 'use client'
 import { useAtras } from '@/lib/atras'
+import { esDeVehiculo } from '@/lib/gastos'
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { inicioDelRol } from '@/lib/navegacion'
@@ -118,13 +119,15 @@ export default function Liquidacion() {
   // Carros de la empresa: la gasolina se carga al carro que la usó (por
   // defecto el de la ruta; puede ser otro si se varó, o dos el mismo día).
   const [vehiculos, setVehiculos] = useState([])
+  // Categorías con la marca "Es de un vehículo" (de ruta y de empresa).
+  const [catsVehiculo, setCatsVehiculo] = useState([])
   useEffect(() => {
     supabase.from('vehiculos').select('id, placa, marca, ruta_id, estado, rutas(nombre)').eq('empresa_id', getEmpresaId()).order('placa').then(({ data }) => setVehiculos((data || []).filter(v => v.estado !== 'inactivo' && v.estado !== false)))
-    supabase.from('categorias_gasto').select('nombre').eq('tipo', 'admin').eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre')
-      .then(({ data }) => setCategoriasEmpresa((data || []).map(c => c.nombre).filter(n => !/p[eé]rdida/i.test(n))))
+    supabase.from('categorias_gasto').select('nombre, de_vehiculo').eq('tipo', 'admin').eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre')
+      .then(({ data }) => { setCategoriasEmpresa((data || []).map(c => c.nombre).filter(n => !/p[eé]rdida/i.test(n))); setCatsVehiculo(v => [...v.filter(c => c.tipo !== 'admin'), ...(data || []).map(c => ({ ...c, tipo: 'admin' }))]) })
     supabase.from('productos').select('sku, nombre').eq('empresa_id', getEmpresaId()).eq('estado', true).eq('tipo', 'materia_prima').order('nombre').then(({ data }) => setInsumos(data || []))
-    supabase.from('categorias_gasto').select('nombre').eq('tipo', 'ruta').eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre')
-      .then(({ data }) => { if (data?.length) setCategoriasGastos([...data.map(c => c.nombre).filter(n => n !== 'Otro'), 'Otro']) })
+    supabase.from('categorias_gasto').select('nombre, de_vehiculo').eq('tipo', 'ruta').eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre')
+      .then(({ data }) => { if (data?.length) setCategoriasGastos([...data.map(c => c.nombre).filter(n => n !== 'Otro'), 'Otro']); setCatsVehiculo(v => [...v.filter(c => c.tipo !== 'ruta'), ...(data || []).map(c => ({ ...c, tipo: 'ruta' }))]) })
   }, [])
   const [descuentos, setDescuentos] = useState([{ sku: '', concepto: '', valor: '' }])
   const [obsequios, setObsequios] = useState([{ sku: '', cantidad: '', autorizado_por: '' }])
@@ -663,7 +666,7 @@ export default function Liquidacion() {
   // Gastos de un carro: se escoge el carro y el costo va a la ruta de ese carro
   // (puede ser otro distinto al de la ruta que lo pagó).
   const esPrestamoCat = (cat) => /pr[eé]stamo/i.test(cat || '')
-  const esDeCarro = (cat) => /gasolin|combustib|tanque|parqueader|mantenim|llanta|lavad|repuest|peaje|taller|transporte|veh[ií]cul/i.test(cat || '')
+  const esDeCarro = (cat) => esDeVehiculo(cat, catsVehiculo)
   const rutasPorId = Object.fromEntries(vehiculos.filter(v => v.ruta_id).map(v => [v.ruta_id, v.rutas?.nombre ? v.rutas.nombre.replace(/^ruta\s+/i, '').toLowerCase().replace(/^./, c => c.toUpperCase()) : '']))
   const vehiculoDeRuta = () => vehiculos.find(v => v.ruta_id && v.ruta_id === despachoSel?.ruta_id)?.id || ''
   const totalDescuentos = () => descuentos.reduce((sum, d) => sum + parseFloat(d.valor || 0), 0)
