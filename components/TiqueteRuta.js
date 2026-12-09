@@ -3,6 +3,7 @@
 // recibió el cliente por WhatsApp, para revisarlo o reenviárselo.
 
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { textoTicket } from '@/app/mi-ruta/Vender'
@@ -61,7 +62,8 @@ export default function TiqueteRuta({ ventaId, cliente, empresaId: empresaTicket
     setEnviando(false)
   }
 
-  return (
+  // En portal: dentro de un panel con scroll o sticky el fixed queda recortado.
+  const modal = (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3" style={{ background: 'rgba(28,27,25,.55)' }} role="dialog" aria-modal="true" aria-label="Tiquete de la venta" onClick={onCerrar}>
       <div className="bg-white rounded-2xl w-full max-w-sm max-h-[90vh] overflow-y-auto p-4 flex flex-col gap-3" onClick={e => e.stopPropagation()}>
         {error ? <p className="text-[14px]" style={{ color: GRIS }}>{error}</p> : !ticket ? <p className="text-[14px]" style={{ color: GRIS }}>Cargando tiquete…</p> : (
@@ -79,4 +81,5 @@ export default function TiqueteRuta({ ventaId, cliente, empresaId: empresaTicket
       </div>
     </div>
   )
+  return typeof document === 'undefined' ? modal : createPortal(modal, document.body)
 }

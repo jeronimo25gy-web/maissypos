@@ -51,7 +51,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
     setResueltas(res || [])
     setCuentas(cue || [])
     setCargando(false)
-    onCambio?.((pend || []).length)
+    onCambio?.((pend || []).filter(t => t.estado !== 'cargada').length)
   }
 
   // La cuenta sale de una vez: la de la transferencia o la de su ruta; se cambia
@@ -89,7 +89,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
     setMarcando(m => ({ ...m, [t.id]: false }))
     setPendientes(prev => {
       const n = prev.map(x => x.id === t.id ? { ...x, llego: nombreCuenta, valor: monto } : x)
-      onCambio?.(n.filter(x => !x.llego && !x.aCartera && !x.perdida).length)
+      onCambio?.(n.filter(x => !x.llego && !x.aCartera && !x.perdida && x.estado !== 'cargada').length)
       return n
     })
     return true
@@ -215,7 +215,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
     setACartera(null)
     setPendientes(prev => {
       const n = prev.map(x => x.id === t.id ? { ...x, aCartera: nombre } : x)
-      onCambio?.(n.filter(x => !x.llego && !x.aCartera && !x.perdida).length)
+      onCambio?.(n.filter(x => !x.llego && !x.aCartera && !x.perdida && x.estado !== 'cargada').length)
       return n
     })
   }
@@ -251,7 +251,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
     setNoLlego(null)
     setPendientes(prev => {
       const n = prev.map(x => x.id === t.id ? { ...x, perdida: motivo } : x)
-      onCambio?.(n.filter(x => !resuelta(x)).length)
+      onCambio?.(n.filter(x => !resuelta(x) && x.estado !== 'cargada').length)
       return n
     })
   }
@@ -294,23 +294,26 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
   }
 
   const resuelta = (t) => t.llego || t.aCartera || t.perdida
-  const abiertasLista = pendientes.filter(t => !resuelta(t))
+  // Las cobradas al vendedor ya están decididas: van en su propio grupo, cerrado,
+  // hasta que la nómina las descuente; no cuentan como por verificar.
+  const cargadas = pendientes.filter(t => !resuelta(t) && t.estado === 'cargada')
+  const abiertasLista = pendientes.filter(t => !resuelta(t) && t.estado !== 'cargada')
   const porVerificar = abiertasLista.filter(t => t.estado === 'por_verificar')
-  const cargadas = abiertasLista.filter(t => t.estado === 'cargada')
   const llegaronHoy = pendientes.filter(t => t.llego)
   const aCarteraHoy = pendientes.filter(t => t.aCartera)
   // Por ruta: cada ruta con lo que reportó, de la liquidación más antigua a la más reciente.
   // Las de Mostrador y Domicilios no son de una ruta: van en su propio grupo.
   const nombreRuta = (t) => t.rutas?.nombre || (t.origen === 'mostrador' ? 'Mostrador' : t.origen === 'domicilio' ? 'Domicilios' : t.origen === 'cartera' ? 'Abonos de Cartera' : 'Sin ruta')
-  const grupos = Object.values(pendientes.reduce((m, t) => {
+  const grupos = Object.values(pendientes.filter(t => t.estado !== 'cargada' || resuelta(t)).reduce((m, t) => {
     const k = nombreRuta(t)
     ;(m[k] = m[k] || { ruta: k, items: [] }).items.push(t)
     return m
   }, {})).map(g => ({ ...g, items: g.items.sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || Number(b.valor) - Number(a.valor)),
     pendientes: g.items.filter(t => !resuelta(t)), total: g.items.filter(t => !resuelta(t)).reduce((s, t) => s + Number(t.valor), 0) }))
     .sort((a, b) => b.pendientes.length - a.pendientes.length || a.ruta.localeCompare(b.ruta))
+  if (cargadas.length) grupos.push({ ruta: 'Cobradas al vendedor', cobradas: true, items: [...cargadas].sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '')), pendientes: cargadas, total: cargadas.reduce((s, t) => s + Number(t.valor), 0) })
   const visibles = ruta === 'todas' ? grupos : grupos.filter(g => g.ruta === ruta)
-  const estaAbierta = (g) => abiertas[g.ruta] ?? (ruta !== 'todas' || visibles.length === 1)
+  const estaAbierta = (g) => abiertas[g.ruta] ?? (ruta !== 'todas' || (visibles.length === 1 && !g.cobradas))
   const totalPendiente = porVerificar.reduce((s, t) => s + Number(t.valor), 0)
   const vencidas = porVerificar.filter(t => t.fecha_limite && t.fecha_limite < hoy)
   const fechaLinda = (f) => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }) : '—'
@@ -348,7 +351,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
       ) : (
         <>
           <div className="flex gap-1.5 overflow-x-auto pb-2 mb-2" role="group" aria-label="Ruta">
-            {[{ ruta: 'todas', pendientes: abiertasLista, total: totalPendiente + cargadas.reduce((s, t) => s + Number(t.valor), 0) }, ...grupos].map(g => (
+            {[{ ruta: 'todas', pendientes: abiertasLista, total: totalPendiente }, ...grupos].map(g => (
               <button key={g.ruta} type="button" onClick={() => setRuta(g.ruta)} aria-pressed={ruta === g.ruta}
                 className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold border-2 ${ruta === g.ruta ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200'}`}>
                 {g.ruta === 'todas' ? 'Todas' : g.ruta} · {g.pendientes.length}
@@ -374,12 +377,12 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
                   </span>
                   <span className="text-right shrink-0">
                     <span className="block font-black text-gray-900">{fmt(g.total)}</span>
-                    <span className="block text-xs font-bold text-amber-600">{g.pendientes.length ? `${g.pendientes.length} por verificar` : 'Todas verificadas'}</span>
+                    <span className="block text-xs font-bold text-amber-600">{g.cobradas ? 'Se descuentan en la próxima nómina' : g.pendientes.length ? `${g.pendientes.length} por verificar` : 'Todas verificadas'}</span>
                   </span>
                 </button>
                 {abierta && porFecha.map(([fecha, items]) => (
                   <div key={fecha} className="border-t border-gray-100">
-                    <p className="px-4 pt-3 text-xs font-bold text-gray-500">{items[0]?.despacho_id ? 'Liquidación' : 'Ventas del'} {fechaLinda(fecha)} · {items.filter(t => !resuelta(t)).length} por verificar</p>
+                    <p className="px-4 pt-3 text-xs font-bold text-gray-500">{items[0]?.despacho_id ? 'Liquidación' : 'Ventas del'} {fechaLinda(fecha)}{g.cobradas ? '' : ` · ${items.filter(t => !resuelta(t)).length} por verificar`}</p>
                     <div className="divide-y divide-gray-100">
                       {items.map(t => {
                         if (t.aCartera) return (
