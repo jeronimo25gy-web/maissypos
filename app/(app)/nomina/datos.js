@@ -18,12 +18,13 @@ export async function cargarDescuentos(empleados, desde, hasta) {
   const empleadoPorVendedor = {}
   empleados.forEach(e => { if (e.vendedor_id) empleadoPorVendedor[e.vendedor_id] = e.id })
   const vacio = Promise.resolve({ data: [] })
-  const [{ data: liq }, { data: prestamosGastos }, { data: consumos }, { data: prestamosRuta }, { data: transfVencidas }] = await Promise.all([
+  const [{ data: liq }, { data: prestamosGastos }, { data: consumos }, { data: prestamosRuta }, { data: transfVencidas }, { data: cargos }] = await Promise.all([
     vendedorIds.length ? paginado(() => supabase.from('liquidaciones_detalle').select('vendedor_id, diferencia, fecha').in('vendedor_id', vendedorIds).lt('diferencia', 0).gte('fecha', desde).lte('fecha', hasta).eq('empresa_id', empresaId)) : vacio,
     empleadoIds.length ? supabase.from('gastos_admin').select('empleado_id, valor, fecha, categoria').in('empleado_id', empleadoIds).eq('anulado', false).ilike('categoria', '%restamo%').gte('fecha', desde).lte('fecha', hasta).eq('empresa_id', empresaId) : vacio,
     empleadoIds.length ? paginado(() => supabase.from('consumos_empleado').select('empleado_id, vendedor_id, venta_id, valor, fecha').or(`empleado_id.in.(${empleadoIds.join(',')})${vendedorIds.length ? `,vendedor_id.in.(${vendedorIds.join(',')})` : ''}`).gte('fecha', desde).lte('fecha', hasta).eq('empresa_id', empresaId)) : vacio,
     vendedorIds.length ? paginado(() => supabase.from('liquidaciones_gastos').select('vendedor_id, valor, fecha, categoria').in('vendedor_id', vendedorIds).ilike('categoria', '%restamo%').gte('fecha', desde).lte('fecha', hasta).eq('empresa_id', empresaId)) : vacio,
     vendedorIds.length ? supabase.from('transferencias_ruta').select('id, vendedor_id, valor, fecha, fecha_limite, referencia').in('vendedor_id', vendedorIds).eq('estado', 'cargada').eq('empresa_id', empresaId) : vacio,
+    empleadoIds.length ? supabase.from('cargos_empleado').select('id, empleado_id, valor, fecha, concepto').in('empleado_id', empleadoIds).eq('estado', 'cargado').eq('empresa_id', empresaId) : vacio,
   ])
   const porEmpleado = {}
   empleados.forEach(e => { porEmpleado[e.id] = { total: 0, detalle: [] } })
@@ -37,6 +38,9 @@ export async function cargarDescuentos(empleados, desde, hasta) {
   ;(consumos || []).forEach(c => agregar(c.empleado_id || empleadoPorVendedor[c.vendedor_id], c.venta_id ? 'Productos' : 'Consumo propio', c.fecha, Number(c.valor) || 0))
   ;(prestamosRuta || []).forEach(g => agregar(empleadoPorVendedor[g.vendedor_id], 'Préstamo en ruta', g.fecha, Number(g.valor) || 0))
   ;(transfVencidas || []).forEach(t => agregar(empleadoPorVendedor[t.vendedor_id], `Transferencia no recibida, cargada al vendedor${t.referencia ? ` (${t.referencia})` : ''}`, t.fecha, Number(t.valor) || 0, { transferenciaId: t.id }))
+  // Cargos al empleado (faltantes de inventario): como las transferencias, entran
+  // en la quincena que se esté pagando hasta que una nómina los descuente.
+  ;(cargos || []).forEach(c => agregar(c.empleado_id, c.concepto, c.fecha, Number(c.valor) || 0, { cargoId: c.id }))
   Object.values(porEmpleado).forEach(p => p.detalle.sort((a, b) => a.fecha.localeCompare(b.fecha)))
   return porEmpleado
 }
@@ -178,8 +182,8 @@ export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta
   const salen = suyos.filter(a => a.de_periodo === mes && a.de_quincena === q)
   const quedan = {}
   salen.forEach(a => { quedan[a.clave] = (quedan[a.clave] || 0) + 1 })
-  const auto = { detalle: (automaticos[e.id]?.detalle || []).filter(x => x.transferenciaId || (x.fecha >= desde && x.fecha <= hasta))
-    .filter(x => { if (x.transferenciaId) return true; const k = claveDescuento(x); if (quedan[k] > 0) { quedan[k]--; return false } return true }) }
+  const auto = { detalle: (automaticos[e.id]?.detalle || []).filter(x => x.transferenciaId || x.cargoId || (x.fecha >= desde && x.fecha <= hasta))
+    .filter(x => { if (x.transferenciaId || x.cargoId) return true; const k = claveDescuento(x); if (quedan[k] > 0) { quedan[k]--; return false } return true }) }
   // Los que vienen de una quincena anterior y no se han cobrado.
   const entran = suyos.filter(a => !a.nomina_pago_id && llaveQ(a.a_periodo, a.a_quincena) <= llaveQ(mes, q) && llaveQ(a.de_periodo, a.de_quincena) < llaveQ(mes, q))
   // Pasados de esta quincena a una posterior que todavía no se han cobrado.
@@ -211,7 +215,7 @@ export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta
     { concepto: `Salud (${p.salud_empleado}%)`, valor: salud, aporte: true },
     { concepto: `Pensión (${p.pension_empleado}%)`, valor: pension, aporte: true },
   ] : []
-  auto.detalle.forEach(d => deducciones.push({ concepto: `${d.concepto} (${d.fecha})`, valor: d.valor, transferenciaId: d.transferenciaId, original: d.transferenciaId ? null : { concepto: d.concepto, fecha: d.fecha, valor: d.valor } }))
+  auto.detalle.forEach(d => deducciones.push({ concepto: `${d.concepto} (${d.fecha})`, valor: d.valor, transferenciaId: d.transferenciaId, cargoId: d.cargoId, original: d.transferenciaId || d.cargoId ? null : { concepto: d.concepto, fecha: d.fecha, valor: d.valor } }))
   entran.forEach(a => deducciones.push({ concepto: `${a.concepto} (${a.fecha}) · viene de la ${nombreQCorto(a.de_periodo, a.de_quincena)}`, valor: Number(a.valor), aplazadoId: a.id }))
   prest.filter(x => x.cuota > 0).forEach(x => deducciones.push({ concepto: `Cuota préstamo ${x.numeroCuota} de ${x.num_cuotas}${x.concepto ? ` · ${x.concepto}` : ''}`, valor: x.cuota, prestamoId: x.id }))
   suyas.filter(n => n.tipo === 'descuento').forEach(n => deducciones.push({ concepto: n.concepto, valor: Number(n.valor) }))

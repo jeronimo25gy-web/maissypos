@@ -97,14 +97,14 @@ export default function Novedades({ base, usuario, periodo, setPeriodo }) {
       </Tarjeta>
 
       {!d ? <Nota>Cargando…</Nota> : (() => {
-        const conAlgo = activos.filter(e => { const r = rangoQuincena(mes, q, e); return d.novedades.some(n => n.empleado_id === e.id) || (d.automaticos[e.id]?.detalle || []).some(x => x.transferenciaId || (x.fecha >= r.desde && x.fecha <= r.hasta)) })
+        const conAlgo = activos.filter(e => { const r = rangoQuincena(mes, q, e); return d.novedades.some(n => n.empleado_id === e.id) || (d.automaticos[e.id]?.detalle || []).some(x => x.transferenciaId || x.cargoId || (x.fecha >= r.desde && x.fecha <= r.hasta)) })
         if (!conAlgo.length) return <Tarjeta><Nota>Sin novedades en la {nombreMesQ(mes, q).toLowerCase()}.</Nota></Tarjeta>
         return (
           <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))' }}>
             {conAlgo.map(e => {
               const suyas = d.novedades.filter(n => n.empleado_id === e.id)
               const r = rangoQuincena(mes, q, e)
-              const auto = { detalle: (d.automaticos[e.id]?.detalle || []).filter(x => x.transferenciaId || (x.fecha >= r.desde && x.fecha <= r.hasta)) }
+              const auto = { detalle: (d.automaticos[e.id]?.detalle || []).filter(x => x.transferenciaId || x.cargoId || (x.fecha >= r.desde && x.fecha <= r.hasta)) }
               const mas = suyas.filter(n => n.tipo !== 'descuento').reduce((s, n) => s + Number(n.valor), 0)
               const menos = suyas.filter(n => n.tipo === 'descuento').reduce((s, n) => s + Number(n.valor), 0) + auto.detalle.reduce((s, x) => s + x.valor, 0)
               return (

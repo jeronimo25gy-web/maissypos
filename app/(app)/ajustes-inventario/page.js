@@ -6,17 +6,22 @@ import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { invalidarPendientes } from '@/lib/pendientes'
 import { PageHeader } from '@/components/ui'
+import { puedeAnular } from '@/lib/permisos'
 
 // Ajustes de inventario: las diferencias de los conteos esperan aprobacion.
 // Se aprueban de a una (o con la cantidad corregida y una nota) o todas las de
 // un mismo conteo de una vez. Cada una dice cuanto vale y de donde sale lo que
-// esperaba el sistema.
+// esperaba el sistema. Un faltante que la empresa no asume se aprueba y se
+// carga a un empleado al costo (cargos_empleado): sale como descuento en su
+// próxima nómina y en Finanzas deja de contar como pérdida.
 const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)', rojoF: 'var(--rojo-suave)', ambar: '#8A5A00', ambarF: '#FFF4CC', verde: '#2E5E3A', verdeF: '#E6F0E8' }
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
 const $ = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO')
 const fechaCorta = (f) => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' }) : ''
 const tarjeta = 'bg-white rounded-[18px] p-3.5 min-w-0'
 const campo = 'w-full rounded-xl px-3 min-h-[42px] text-[14.5px] bg-white border outline-none focus:border-[#1C1B19]'
+// Nombre corto de un empleado: el del vendedor si tiene, o nombre y primer apellido.
+const corto = (e) => { if (e?.vendedores?.nombre) return e.vendedores.nombre; const w = String(e?.nombre || '').split(' ').filter(Boolean); return w.length >= 4 ? `${w[0]} ${w[2]}` : w.slice(0, 2).join(' ') }
 const pill = (texto, color, fondo) => <span className="inline-flex items-center text-[12px] font-bold px-2.5 py-0.5 rounded-full whitespace-nowrap" style={{ color, background: fondo }}>{texto}</span>
 
 export default function AjustesInventario() {
@@ -34,6 +39,10 @@ export default function AjustesInventario() {
   const [verHistorial, setVerHistorial] = useState(null)
   const [rechazoGrupo, setRechazoGrupo] = useState(null) // clave del grupo
   const [error, setError] = useState('')
+  const [empleados, setEmpleados] = useState([])
+  const [cargos, setCargos] = useState({}) // divergencia_id -> [cargo]
+  const [cargo, setCargo] = useState({ empleadoId: '', cantidad: '' })
+  const [anulando, setAnulando] = useState(null) // { id, motivo }
   const router = useRouter()
 
   useEffect(() => {
@@ -44,6 +53,8 @@ export default function AjustesInventario() {
     setUsuario(parsed)
     supabase.from('productos').select('sku, nombre, costo_compra, precio_venta').eq('empresa_id', getEmpresaId())
       .then(({ data }) => setProductos(Object.fromEntries((data || []).map(p => [p.sku, p]))))
+    supabase.from('empleados').select('id, nombre, vendedor_id, vendedores(nombre)').eq('empresa_id', getEmpresaId()).eq('activo', true).order('nombre')
+      .then(({ data }) => setEmpleados(data || []))
   }, [])
   useEffect(() => { if (usuario) cargar() }, [vista, usuario])
 
@@ -56,12 +67,17 @@ export default function AjustesInventario() {
     let q = supabase.from('divergencias_inventario').select('*').eq('empresa_id', empresaId)
     q = vista === 'pendientes' ? q.eq('estado', 'pendiente') : q.in('estado', ['aprobado', 'rechazado'])
     const hoy = obtenerFechaActual()
-    const [{ data }, { data: mes }] = await Promise.all([
+    const [{ data }, { data: mes }, { data: cargosMes }] = await Promise.all([
       q.order('fecha', { ascending: false }).order('created_at', { ascending: false }).limit(300),
       supabase.from('divergencias_inventario').select('sku, cantidad_sistema, cantidad_fisica, cantidad_corregida, desglose').eq('estado', 'aprobado').gte('fecha', hoy.slice(0, 7) + '-01').eq('empresa_id', empresaId),
+      supabase.from('cargos_empleado').select('valor, divergencias_inventario!inner(fecha)').eq('empresa_id', empresaId).eq('origen', 'faltante_inventario').neq('estado', 'anulado').gte('divergencias_inventario.fecha', hoy.slice(0, 7) + '-01'),
     ])
     setDivergencias(data || [])
-    setNetoMes((mes || []).reduce((s, d) => s + ((d.cantidad_corregida ?? d.cantidad_fisica) - d.cantidad_sistema) * Number(d.desglose?.costo || 0), 0))
+    const ids = (data || []).filter(d => d.estado === 'aprobado').map(d => d.id)
+    const { data: cs } = ids.length ? await supabase.from('cargos_empleado').select('id, divergencia_id, valor, cantidad, estado, motivo_anulacion, empleados(nombre, vendedores(nombre))').in('divergencia_id', ids) : { data: [] }
+    setCargos((cs || []).reduce((m, c) => { (m[c.divergencia_id] ||= []).push(c); return m }, {}))
+    const recuperado = (cargosMes || []).reduce((s, c) => s + Number(c.valor || 0), 0)
+    setNetoMes((mes || []).reduce((s, d) => s + ((d.cantidad_corregida ?? d.cantidad_fisica) - d.cantidad_sistema) * Number(d.desglose?.costo || 0), 0) + recuperado)
     setCargando(false)
     setAbierto(null)
   }
@@ -106,6 +122,23 @@ export default function AjustesInventario() {
     if (e) setError('No se pudo rechazar: ' + e.message)
     else await resolverAlertaConteo(getEmpresaId(), d.fecha)
     setProcesando(null); invalidarPendientes(); cargar()
+  }
+  const confirmarCargo = async (d) => {
+    const cant = parseFloat(cargo.cantidad)
+    if (!cargo.empleadoId) { setError('Escoja a quién se le carga.'); return }
+    if (isNaN(cant) || cant <= 0 || cant > Math.abs(d.diferencia)) { setError(`La cantidad a cargar va de 1 a ${Math.abs(d.diferencia)}.`); return }
+    setProcesando(d.id); setError('')
+    const { error: e } = await supabase.rpc('aprobar_y_cargar_faltante', { p_divergencia_id: d.id, p_empleado_id: cargo.empleadoId, p_cantidad: cant, p_usuario: usuario.nombre })
+    if (e) setError('No se pudo cargar: ' + e.message)
+    else await resolverAlertaConteo(getEmpresaId(), d.fecha)
+    setProcesando(null); invalidarPendientes(); cargar()
+  }
+  const anularCargo = async () => {
+    if (!anulando?.motivo?.trim()) { setError('Escriba por qué se anula el cargo.'); return }
+    setProcesando(anulando.id); setError('')
+    const { error: e } = await supabase.rpc('anular_cargo_empleado', { p_cargo_id: anulando.id, p_motivo: anulando.motivo.trim(), p_usuario: usuario.nombre })
+    if (e) setError('No se pudo anular: ' + e.message)
+    setProcesando(null); setAnulando(null); cargar()
   }
   const grupoEntero = async (lista, accion, motivo) => {
     setProcesando('grupo'); setError('')
@@ -161,7 +194,7 @@ export default function AjustesInventario() {
               ['Por aprobar', String(pendientes.length), grupos.length ? `De ${grupos.length} conteo${grupos.length === 1 ? '' : 's'}` : 'Nada pendiente', pendientes.length ? C.rojo : null],
               ['Faltante', $(valorDe(faltante)), `${faltante.length} producto${faltante.length === 1 ? '' : 's'}`],
               ['Sobrante', $(valorDe(sobrante)), `${sobrante.length} producto${sobrante.length === 1 ? '' : 's'}`],
-              ['Neto del mes', (netoMes < 0 ? '−' : '') + $(Math.abs(netoMes)), 'Ajustes aprobados este mes'],
+              ['Neto del mes', (netoMes < 0 ? '−' : '') + $(Math.abs(netoMes)), 'Aprobados, menos lo cargado'],
             ].map(([et, va, sub, color]) => (
               <div key={et} className={tarjeta + ' flex flex-col gap-0.5'}>
                 <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>{et}</span>
@@ -212,6 +245,7 @@ export default function AjustesInventario() {
                           {pill(`${falta ? 'Faltan' : 'Sobran'} ${Math.abs(d.diferencia)}${valor ? ` · ${$(valor)}` : ''}`, falta ? C.rojo : C.ambar, falta ? C.rojoF : C.ambarF)}
                           {vista === 'pendientes' && !modo && <>
                             <button onClick={() => aprobarUna(d)} disabled={!!procesando} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold disabled:opacity-50" style={{ background: C.verdeF, color: C.verde }}>{procesando === d.id ? '…' : 'Aprobar'}</button>
+                            {falta && empleados.length > 0 && <button onClick={() => { setAbierto({ id: d.id, modo: 'cargar' }); setCargo({ empleadoId: '', cantidad: String(Math.abs(d.diferencia)) }); setError('') }} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold" style={{ background: C.rojoF, color: C.rojo }}>Cargar a un empleado</button>}
                             <button onClick={() => { setAbierto({ id: d.id, modo: 'corregir' }); setCantidadCorregida(String(d.cantidad_fisica)); setNota('') }} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold" style={{ background: C.suave }}>Corregir</button>
                             <button onClick={() => { setAbierto({ id: d.id, modo: 'rechazar' }); setNota('') }} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold" style={{ background: C.suave }}>Rechazar</button>
                           </>}
@@ -233,6 +267,54 @@ export default function AjustesInventario() {
                           </div>
                         </div>
                       )}
+                      {modo === 'cargar' && (() => {
+                        const cant = parseFloat(cargo.cantidad) || 0
+                        const quien = empleados.find(e => e.id === cargo.empleadoId)
+                        return (
+                          <div className="rounded-2xl p-3 flex flex-col gap-2.5" style={{ background: C.fondo }}>
+                            <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>A quién se le carga</span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {empleados.map(e => (
+                                <button key={e.id} onClick={() => setCargo(c => ({ ...c, empleadoId: e.id }))} className="px-3 min-h-[36px] rounded-full text-[13px] font-bold border"
+                                  style={cargo.empleadoId === e.id ? { background: C.tinta, color: '#fff', borderColor: C.tinta } : { background: '#fff', borderColor: C.linea }}>{corto(e)}</button>
+                              ))}
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 items-end">
+                              <label className="text-[12.5px] font-bold" style={{ color: C.gris }}>Unidades a cargar (de {Math.abs(d.diferencia)})
+                                <input type="number" min="0" max={Math.abs(d.diferencia)} step="any" value={cargo.cantidad} onChange={e => setCargo(c => ({ ...c, cantidad: e.target.value }))} className={campo + ' font-bold mt-1'} style={{ borderColor: C.linea }} />
+                              </label>
+                              <div className="flex flex-col pb-1">
+                                <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>Al costo ({$(costo(d.sku, d))} c/u)</span>
+                                <span className="font-extrabold text-[20px] tabular-nums" style={titulo}>{$(cant * costo(d.sku, d))}</span>
+                              </div>
+                            </div>
+                            {cant > 0 && cant < Math.abs(d.diferencia) && <p className="text-[12.5px]" style={{ color: C.gris }}>Las otras {Math.abs(d.diferencia) - cant} quedan como pérdida de la empresa.</p>}
+                            <div className="flex gap-2">
+                              <button onClick={() => setAbierto(null)} className="flex-1 min-h-[42px] rounded-xl font-bold bg-white">Cancelar</button>
+                              <button onClick={() => confirmarCargo(d)} disabled={procesando === d.id || !quien} className="flex-1 min-h-[42px] rounded-xl font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>{procesando === d.id ? 'Guardando…' : quien ? `Aprobar y cargar a ${corto(quien)}` : 'Aprobar y cargar'}</button>
+                            </div>
+                          </div>
+                        )
+                      })()}
+                      {vista === 'historial' && (cargos[d.id] || []).map(c => (
+                        <div key={c.id} className="flex flex-col gap-2">
+                          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                            {pill(c.estado === 'anulado' ? 'Cargo anulado' : `Cargado a ${c.empleados ? corto(c.empleados) : 'empleado'} · ${$(c.valor)}`, c.estado === 'anulado' ? C.gris : C.rojo, c.estado === 'anulado' ? C.suave : C.rojoF)}
+                            <span style={{ color: C.gris }}>{c.estado === 'cargado' ? 'Se descuenta en la próxima nómina' : c.estado === 'descontado' ? 'Descontado en nómina' : c.motivo_anulacion}</span>
+                            {c.estado === 'cargado' && puedeAnular(usuario) && anulando?.id !== c.id && <button onClick={() => setAnulando({ id: c.id, motivo: '' })} className="font-bold underline" style={{ color: C.gris }}>Anular cargo</button>}
+                          </div>
+                          {anulando?.id === c.id && (
+                            <div className="rounded-2xl p-3 flex flex-col gap-2" style={{ background: C.fondo }}>
+                              <input value={anulando.motivo} onChange={e => setAnulando(a => ({ ...a, motivo: e.target.value }))} placeholder="Por qué se anula (obligatorio)" className={campo} style={{ borderColor: C.linea }} />
+                              <p className="text-[12.5px]" style={{ color: C.gris }}>El inventario queda ajustado; el faltante pasa a ser pérdida de la empresa.</p>
+                              <div className="flex gap-2">
+                                <button onClick={() => setAnulando(null)} className="flex-1 min-h-[42px] rounded-xl font-bold bg-white">Cancelar</button>
+                                <button onClick={anularCargo} disabled={procesando === c.id} className="flex-1 min-h-[42px] rounded-xl font-bold disabled:opacity-50" style={{ background: C.rojoF, color: C.rojo }}>{procesando === c.id ? 'Anulando…' : 'Anular cargo'}</button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
                       {modo === 'rechazar' && (
                         <div className="rounded-2xl p-3 flex flex-col gap-2" style={{ background: C.fondo }}>
                           <input value={nota} onChange={e => setNota(e.target.value)} placeholder="Motivo del rechazo (opcional)" className={campo} style={{ borderColor: C.linea }} />

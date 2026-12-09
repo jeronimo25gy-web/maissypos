@@ -118,6 +118,11 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
       const { error: et } = await supabase.from('transferencias_ruta').update({ estado: 'descontada', nomina_pago_id: pago.id }).in('id', transf).eq('estado', 'cargada')
       if (et) fallos.push('transferencias descontadas')
     }
+    const cargos = l.deducciones.filter(x => x.cargoId).map(x => x.cargoId)
+    if (cargos.length) {
+      const { error: ec } = await supabase.from('cargos_empleado').update({ estado: 'descontado', nomina_pago_id: pago.id }).in('id', cargos).eq('estado', 'cargado')
+      if (ec) fallos.push('cargos al empleado descontados')
+    }
     const aplazados = l.deducciones.filter(x => x.aplazadoId).map(x => x.aplazadoId)
     if (aplazados.length) {
       const { error: ep } = await supabase.from('nomina_aplazados').update({ nomina_pago_id: pago.id }).in('id', aplazados)

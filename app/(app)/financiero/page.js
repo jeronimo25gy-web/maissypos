@@ -97,7 +97,8 @@ export default function Finanzas() {
     const { desde, hasta } = { desde: `${mes}-01`, hasta: `${mes}-31` }
     const { data: gastos } = await supabase.from('gastos_admin').select('fecha, categoria, descripcion, valor').eq('empresa_id', getEmpresaId()).eq('anulado', false)
       .ilike('categoria', 'Pérdida%').gte('fecha', desde).lte('fecha', hasta).order('fecha')
-    const inv = res.inventario || { filas: [], faltante: 0, sobrante: 0, valor: 0 }
+    const inv = res.inventario || { filas: [], cargos: [], faltante: 0, sobrante: 0, recuperado: 0, valor: 0 }
+    const recuperado = inv.recuperado || 0
     const calidad = (gastos || []).reduce((x, g) => x + Number(g.valor || 0), 0)
     const cambios = res.cambios?.valor || 0
     const motivo = (t) => String(t || '').replace(/^Ajuste (por conteo|de inventario|de arranque)[^:]*:?\s*/i, '') || String(t || '')
@@ -109,12 +110,15 @@ export default function Finanzas() {
           { rotulo: 'Pérdida total', valor: $(total), valorNumero: total, nota: 'Diferencias de inventario, pérdidas y cambios por calidad' },
           { rotulo: 'Faltantes de inventario', valor: $(inv.faltante), valorNumero: inv.faltante, nota: 'Al costo' },
           { rotulo: 'Sobrantes de inventario', valor: $(inv.sobrante), valorNumero: inv.sobrante, nota: 'Al costo; restan de la pérdida' },
+          ...(recuperado ? [{ rotulo: 'Cargado a empleados', valor: $(recuperado), valorNumero: recuperado, nota: 'Faltantes que se descuentan en nómina; restan de la pérdida' }] : []),
           { rotulo: 'Pérdidas por calidad', valor: $(calidad + cambios), valorNumero: calidad + cambios },
         ] },
         { titulo: 'Diferencias de inventario', nota: 'Cada ajuste con su motivo. Negativo: faltó en bodega; positivo: sobró.', tabla: {
           columnas: [{ titulo: 'Fecha' }, { titulo: 'Producto' }, { titulo: 'Cantidad', tipo: 'num' }, { titulo: 'Costo unitario', tipo: 'pesos' }, { titulo: 'Valor', tipo: 'pesos' }, { titulo: 'Motivo' }],
           filas: inv.filas.map(f => [diaCorto(f.fecha), f.nombre, f.cantidad, f.costo, f.valor, motivo(f.referencia)]),
-          total: ['Neto', '', null, null, -inv.valor, ''] } },
+          total: ['Neto', '', null, null, inv.sobrante - inv.faltante, ''] } },
+        ...((inv.cargos || []).length ? [{ titulo: 'Cargado a empleados', tabla: { columnas: [{ titulo: 'Fecha' }, { titulo: 'Empleado' }, { titulo: 'Detalle' }, { titulo: 'Valor', tipo: 'pesos' }],
+          filas: inv.cargos.map(c => [diaCorto(c.fecha), c.empleado, c.concepto, c.valor]), total: ['Total', '', '', recuperado] } }] : []),
         ...((gastos || []).length ? [{ titulo: 'Pérdidas por calidad', tabla: { columnas: [{ titulo: 'Fecha' }, { titulo: 'Detalle' }, { titulo: 'Valor', tipo: 'pesos' }],
           filas: gastos.map(g => [diaCorto(g.fecha), g.descripcion || g.categoria, Number(g.valor || 0)]), total: ['Total', '', calidad] } }] : []),
         ...(cambios ? [{ titulo: 'Cambios por calidad', kpis: [{ rotulo: 'Costo de los cambios del mes', valor: $(cambios), valorNumero: cambios }] }] : []),
@@ -195,7 +199,7 @@ function Resultado({ res, resAnt }) {
   if (gas && gasAnt && res.ventas && resAnt?.ventas && (gas / res.ventas) > (gasAnt / resAnt.ventas) * 1.1) avisos.push(['ambar', `La gasolina pesa más que el mes pasado: ${(gas / res.ventas * 100).toFixed(1).replace('.', ',')}% de las ventas contra ${(gasAnt / resAnt.ventas * 100).toFixed(1).replace('.', ',')}%.`])
   if (res.costo.incompleto) avisos.push(['ambar', 'El costo de lo vendido está incompleto: hay productos sin costo de compra o sin datos en Costos. El resultado real es un poco menor.'])
   if (!res.nominaPagos) avisos.push(['ambar', 'Este mes no hay pagos de nómina registrados; el resultado no la incluye.'])
-  if (res.inventario && (res.inventario.faltante || res.inventario.sobrante)) avisos.push(['gris', `Diferencias de inventario: faltantes por ${$(res.inventario.faltante)} y sobrantes por ${$(res.inventario.sobrante)}, al costo. Son los ajustes aprobados al contar; no mueven caja.${res.inventario.incompleto ? ' Algunos productos no tienen costo y no se valoraron.' : ''}`])
+  if (res.inventario && (res.inventario.faltante || res.inventario.sobrante)) avisos.push(['gris', `Diferencias de inventario: faltantes por ${$(res.inventario.faltante)} y sobrantes por ${$(res.inventario.sobrante)}, al costo${res.inventario.recuperado ? `; ${$(res.inventario.recuperado)} cargados a empleados se descuentan en nómina` : ''}. Son los ajustes aprobados al contar; no mueven caja.${res.inventario.incompleto ? ' Algunos productos no tienen costo y no se valoraron.' : ''}`])
   if (res.cambios?.valor) avisos.push(['gris', `Cambios por calidad: ${res.cambios.undDesecho.toLocaleString('es-CO')} und a desecho por ${$(res.cambios.desecho)}${res.cambios.undReproceso ? ` y ${res.cambios.undReproceso.toLocaleString('es-CO')} und a reproceso por ${$(res.cambios.reproceso)} (costo de la bolsa)` : ''}. Valorados al costo de fabricación: maíz, conservante, aceite y bolsa.`])
 
   return (

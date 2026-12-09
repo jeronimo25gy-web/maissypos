@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { puedeAnular } from '@/lib/permisos'
-import { nombreMes, anularSeguridadSocial } from '@/lib/salidas'
+import { nombreMes, anularSeguridadSocial, corregirSeguridadSocial } from '@/lib/salidas'
 import InputDinero from '@/components/InputDinero'
 import { C, $, titulo, fechaCorta, Boton, campo, campoEstilo, Campo, Segmento } from '../gastos/ui'
 import { NuevaCategoria } from '../gastos/Categorias'
@@ -36,7 +36,9 @@ export default function PorPagar({ salidas, datos, usuario, onPagar, onCambio })
     onCambio()
   }
 
-  const fila = (i, n, enRojo) => <Fila key={i.id} i={i} primera={n === 0} enRojo={enRojo} usuario={usuario} ocupado={ocupado} onPagar={onPagar} onAnular={anularPila} />
+  const fila = (i, n, enRojo) => i.tipo === 'pila' && i.ref?.calculo
+    ? <div key={i.id} className="flex flex-col"><Fila i={i} primera={n === 0} enRojo={enRojo} usuario={usuario} ocupado={ocupado} onPagar={onPagar} onAnular={anularPila} /><CalculoPila i={i} usuario={usuario} onCambio={onCambio} /></div>
+    : <Fila key={i.id} i={i} primera={n === 0} enRojo={enRojo} usuario={usuario} ocupado={ocupado} onPagar={onPagar} onAnular={anularPila} />
 
   return (
     <div className="bg-white rounded-[18px] p-4 flex flex-col gap-4">
@@ -177,6 +179,106 @@ function Programar({ datos, onListo, onRecargar }) {
       <Segmento etiqueta="Valor" opciones={[[false, 'Siempre el mismo valor'], [true, 'Cambia cada mes']]} valor={f.variable} onCambio={v => setF({ ...f, variable: v })} />
       {error && <b className="text-[13.5px]" style={{ color: C.rojo }}>{error}</b>}
       <div className="flex gap-2 flex-wrap"><Boton tono="tinta" onClick={guardar} disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar pago mensual'}</Boton></div>
+    </div>
+  )
+}
+
+// Cómo sale la seguridad social del mes: cada empleado con su IBC y cada
+// aporte. Si ya se registró la planilla, la diferencia con el cálculo y, para
+// Gerencia, corregir el valor registrado.
+const pct = (v) => String(v).replace('.', ',') + '%'
+function CalculoPila({ i, usuario, onCambio }) {
+  const [abierto, setAbierto] = useState(false)
+  const [corrigiendo, setCorrigiendo] = useState(null) // { id, valor, motivo }
+  const [guardando, setGuardando] = useState(false)
+  const [error, setError] = useState('')
+  const c = i.ref.calculo
+  const p = c.p
+  const planillas = i.ref.planillas || []
+  const registrado = planillas.reduce((s, x) => s + Number(x.valor || 0), 0)
+  const diferencia = registrado - c.total
+  const exonerado = c.filas.some(f => f.exento)
+
+  const guardar = async () => {
+    const valor = parseFloat(corrigiendo.valor)
+    if (!(valor > 0)) { setError('Escriba el valor real de la planilla.'); return }
+    if (!corrigiendo.motivo.trim()) { setError('Escriba por qué se corrige.'); return }
+    setGuardando(true); setError('')
+    try { await corregirSeguridadSocial(corrigiendo.id, valor, corrigiendo.motivo.trim(), usuario.nombre); setCorrigiendo(null); onCambio() } catch (e) { setError(e.message) }
+    setGuardando(false)
+  }
+
+  return (
+    <div className="flex flex-col gap-2 pb-2.5">
+      <button type="button" onClick={() => setAbierto(!abierto)} aria-expanded={abierto} className="self-start text-[13px] font-bold underline" style={{ color: C.gris }}>
+        {abierto ? 'Ocultar el cálculo' : 'Ver cómo se calcula'}
+      </button>
+      {abierto && (
+        <div className="rounded-[14px] p-3 flex flex-col gap-3" style={{ background: C.fondo }}>
+          <div className="grid gap-2 grid-cols-2 sm:grid-cols-4">
+            {[['IBC del mes', c.ibc], ['Del empleador', c.empleador], ['Del empleado', c.empleado], ['Total calculado', c.total]].map(([et, v]) => (
+              <span key={et} className="flex flex-col min-w-0">
+                <span className="text-[12px] font-bold" style={{ color: C.gris }}>{et}</span>
+                <b className="tabular-nums text-[16px]" style={titulo}>{$(v)}</b>
+              </span>
+            ))}
+          </div>
+          {planillas.length > 0 && (
+            <div className="rounded-xl bg-white px-3 py-2.5 flex flex-col gap-1.5">
+              <span className="flex flex-wrap justify-between gap-2 text-[13.5px]">
+                <span>Registrado en Caja <b className="tabular-nums">{$(registrado)}</b></span>
+                <b className="tabular-nums" style={{ color: Math.abs(diferencia) < 1000 ? C.verde : C.rojo }}>
+                  {Math.abs(diferencia) < 1000 ? 'Coincide con el cálculo' : `${diferencia < 0 ? 'Menos' : 'Más'} que el cálculo: ${$(Math.abs(diferencia))}`}
+                </b>
+              </span>
+              {planillas.map(x => (
+                <div key={x.id} className="flex flex-col gap-2" style={{ borderTop: `1px solid ${C.linea}`, paddingTop: 6 }}>
+                  <span className="flex flex-wrap justify-between items-center gap-2 text-[12.5px]" style={{ color: C.gris }}>
+                    <span>{fechaCorta(x.fecha)}{x.planilla ? ` · Planilla ${x.planilla}` : ''} · {x.registrado_por} · <b className="tabular-nums" style={{ color: C.tinta }}>{$(x.valor)}</b></span>
+                    {puedeAnular(usuario) && corrigiendo?.id !== x.id && <button type="button" onClick={() => { setCorrigiendo({ id: x.id, valor: String(x.valor), motivo: '' }); setError('') }} className="font-bold underline" style={{ color: C.tinta }}>Corregir valor</button>}
+                  </span>
+                  {corrigiendo?.id === x.id && (
+                    <div className="flex flex-col gap-2">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <Campo etiqueta="Valor real de la planilla"><InputDinero value={corrigiendo.valor} onChange={e => setCorrigiendo({ ...corrigiendo, valor: e.target.value })} placeholder="$" className={campo} style={campoEstilo} /></Campo>
+                        <Campo etiqueta="Motivo"><input value={corrigiendo.motivo} onChange={e => setCorrigiendo({ ...corrigiendo, motivo: e.target.value })} placeholder="Obligatorio" className={campo} style={campoEstilo} /></Campo>
+                      </div>
+                      {error && <span className="text-[13px] font-bold" style={{ color: C.rojo }}>{error}</span>}
+                      <div className="flex gap-2">
+                        <Boton onClick={() => setCorrigiendo(null)}>Cancelar</Boton>
+                        <Boton tono="tinta" disabled={guardando} onClick={guardar}>{guardando ? 'Guardando…' : 'Guardar corrección'}</Boton>
+                      </div>
+                      <span className="text-[12.5px]" style={{ color: C.gris }}>Cambia también la salida de la cuenta. Queda en el historial de correcciones.</span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-col">
+            {c.filas.map((f, n) => (
+              <div key={f.id} className="py-2.5 flex flex-col gap-1" style={{ borderTop: n ? `1px solid ${C.linea}` : 0 }}>
+                <span className="grid gap-3 items-baseline" style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
+                  <b className="text-[14px] leading-tight break-words">{f.nombre}</b>
+                  <b className="tabular-nums text-[14.5px]">{$(f.total)}</b>
+                </span>
+                <span className="text-[12.5px]" style={{ color: C.gris }}>IBC <b className="tabular-nums" style={{ color: C.tinta }}>{$(f.ibc)}</b> · {f.dias} días · {f.origen}</span>
+                <span className="text-[12.5px] tabular-nums flex flex-wrap gap-x-3 gap-y-0.5" style={{ color: C.gris }}>
+                  <span>Pensión {pct(p.pension_empleador)} {$(f.pension)}</span>
+                  {!f.exento && <span>Salud {pct(p.salud_empleador)} {$(f.salud)}</span>}
+                  <span>ARL nivel {f.nivelArl} {pct(f.tarifaArl)} {$(f.arl)}</span>
+                  <span>Caja {pct(p.caja)} {$(f.caja)}</span>
+                  {!f.exento && <span>SENA e ICBF {pct(p.sena + p.icbf)} {$(f.parafiscales)}</span>}
+                  <span>Empleado: salud y pensión {pct(p.salud_empleado + p.pension_empleado)} {$(f.empleado)}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+          <span className="text-[12.5px]" style={{ color: C.gris }}>
+            {exonerado ? 'Empresa exonerada de salud, SENA e ICBF del empleador (art. 114-1 E.T.). ' : ''}Sin redondeo de planilla. Empleados sin seguridad social no entran. Salario, nivel de ARL y seguridad social se ajustan en Nómina › Empleados.
+          </span>
+        </div>
+      )}
     </div>
   )
 }
