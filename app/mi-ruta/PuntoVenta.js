@@ -6,10 +6,14 @@ import InputDinero from '@/components/InputDinero'
 import { subirSoporte, leerComprobante } from '@/lib/soportes'
 import { anotarEnCurso } from '@/lib/borrador-ruta'
 import CampoFecha from '@/components/CampoFecha'
+import BuscarCliente from '@/components/BuscarCliente'
+import { paginado } from '@/lib/paginar'
 
 // Inicio de un punto de venta (carro parqueado): el rutero son sus puntos del
 // dia y no se registra cliente por cliente. En el dia solo se anota lo que no se puede deducir al cerrar: las
-// transferencias (con foto) y los fiados a conocidos. Queda en el borrador
+// transferencias (con foto) y los fiados. El fiado se le puede hacer a cualquier
+// cliente de la empresa: queda ligado al cliente y entra en la cartera de la ruta
+// que lo atiende (quien lo atiende es quien cobra; regla en la base, 0154). Queda en el borrador
 // "en curso" del despacho y llega solo al cierre (Cerrar mi ruta).
 const TINTA = '#1C1B19', GRIS = '#5A5750', LINEA = '#E3E1D8', ROJO = '#C41230', SUAVE = '#EFEDE6'
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
@@ -26,6 +30,7 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
   const [form, setForm] = useState({})
   const [trabajando, setTrabajando] = useState(false)
   const [error, setError] = useState('')
+  const [clientes, setClientes] = useState(null) // todos los clientes de la empresa, al abrir el fiado
 
   const cargar = async () => {
     if (!carro.despachoId) { setDespacho(null); setBorrador(null); return }
@@ -44,7 +49,13 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
   const fiados = borrador?.datos?.fiados || []
   const cerrado = borrador && borrador.estado !== 'en_curso'
 
-  const abrir = (tipo) => { setError(''); setForm(tipo === 'fiado' ? { nombre: '', valor: '', fecha_pago: '' } : { valor: '' }); setHoja(tipo) }
+  const abrir = (tipo) => {
+    setError(''); setForm(tipo === 'fiado' ? { nombre: '', cliente_id: '', valor: '', fecha_pago: '' } : { valor: '' }); setHoja(tipo)
+    if (tipo === 'fiado' && !clientes) {
+      paginado(() => supabase.from('clientes').select('id, nombre, apto, edificio, barrio, telefono, ruta_id, rutas(nombre)').eq('estado', true).eq('empresa_id', empresaId).order('nombre'))
+        .then(({ data }) => setClientes(data || []))
+    }
+  }
 
   const anotar = async (campo, item) => {
     await anotarEnCurso({ despachoId: despacho.id, vendedorId: vendedor.id, usuarioNombre: usuario?.nombre, agregar: { [campo]: [item] } })
@@ -69,7 +80,7 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
   const guardarFiado = async () => {
     if (!form.nombre.trim() || !(parseFloat(form.valor) > 0)) { setError('Escribe el nombre y el valor'); return }
     setTrabajando(true); setError('')
-    try { await anotar('fiados', { nombre: form.nombre.trim(), valor: form.valor, fecha_pago: form.fecha_pago || '', hora: new Date().toISOString() }); setHoja(null) }
+    try { await anotar('fiados', { nombre: form.nombre.trim(), ...(form.cliente_id ? { cliente_id: form.cliente_id } : {}), valor: form.valor, fecha_pago: form.fecha_pago || '', hora: new Date().toISOString() }); setHoja(null) }
     catch (e) { setError(e.message) }
     setTrabajando(false)
   }
@@ -91,7 +102,7 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
       </button>
       <button disabled={!despacho || cerrado} onClick={() => abrir('fiado')} className={accion}>
         <span className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 text-lg font-extrabold" style={{ background: '#FBE9E9', color: ROJO }} aria-hidden="true">$</span>
-        <span><b className="block text-[16px]">Fiado a un conocido</b><span className="text-[13px]" style={{ color: GRIS }}>Nombre y valor</span></span>
+        <span><b className="block text-[16px]">Fiado</b><span className="text-[13px]" style={{ color: GRIS }}>Cliente de cualquier ruta o un conocido</span></span>
       </button>
 
       {(transf.length > 0 || fiados.length > 0) && (
@@ -104,7 +115,7 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
           ))}
           {fiados.map((f, i) => (
             <div key={'f' + i} className="flex justify-between gap-3 py-1.5 text-[14px]" style={{ borderTop: `1px solid ${LINEA}` }}>
-              <span className="min-w-0 truncate">Fiado · {f.nombre}</span><b className="tabular-nums">{fmt(f.valor)}</b>
+              <span className="min-w-0 truncate">Fiado · {f.nombre}{f.cliente_id && clientes ? (() => { const c = clientes.find(x => x.id === f.cliente_id); return c?.ruta_id && c.ruta_id !== vendedor.ruta_id ? ` · lo cobra ${c.rutas?.nombre}` : '' })() : ''}</span><b className="tabular-nums">{fmt(f.valor)}</b>
             </div>
           ))}
         </div>
@@ -117,7 +128,7 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
       {hoja && (
         <div className="fixed inset-0 z-40 flex items-end justify-center" style={{ background: 'rgba(28,27,25,.45)' }} onClick={() => !trabajando && setHoja(null)}>
           <div className="bg-white w-full max-w-md rounded-t-3xl p-5 flex flex-col gap-3" style={{ paddingBottom: 'calc(20px + env(safe-area-inset-bottom, 0px))' }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true">
-            <h3 className="font-extrabold text-[20px]" style={titulo}>{hoja === 'fiado' ? 'Fiado a un conocido' : 'Transferencia recibida'}</h3>
+            <h3 className="font-extrabold text-[20px]" style={titulo}>{hoja === 'fiado' ? 'Fiado' : 'Transferencia recibida'}</h3>
             {hoja === 'transferencia' ? (
               <>
                 <label className="min-h-[56px] rounded-2xl font-bold text-[16px] flex items-center justify-center cursor-pointer text-white" style={{ background: ROJO, opacity: trabajando ? 0.6 : 1 }}>
@@ -132,7 +143,10 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
               </>
             ) : (
               <>
-                <input autoFocus placeholder="¿A quién? (ej. Don Mario, celador)" value={form.nombre} onChange={e => setForm({ ...form, nombre: e.target.value })} className={input} style={{ borderColor: LINEA }} />
+                <BuscarCliente clientes={clientes || []} value={form.cliente_id} placeholder={clientes ? '¿A quién? Buscar cliente o escribir el nombre' : 'Cargando clientes…'}
+                  onChange={(id, c) => setForm(f => ({ ...f, cliente_id: id, nombre: id ? c.nombre : '' }))}
+                  libre={form.cliente_id ? '' : form.nombre} onLibre={(t) => setForm(f => ({ ...f, cliente_id: '', nombre: t }))}
+                  detalle={(c) => [[c.edificio, c.apto].filter(Boolean).join(' '), c.barrio, c.rutas?.nombre].filter(Boolean).join(' · ')} />
                 <InputDinero value={form.valor} onChange={e => setForm({ ...form, valor: e.target.value })} placeholder="Valor" className={input + ' font-bold'} style={{ borderColor: LINEA }} />
                 <label className="flex items-center gap-2 text-[14px]" style={{ color: GRIS }}>Paga el
                   <CampoFecha value={form.fecha_pago} onChange={e => setForm({ ...form, fecha_pago: e.target.value })} className={input + ' flex-1'} style={{ borderColor: LINEA }} />

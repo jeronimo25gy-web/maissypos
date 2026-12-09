@@ -20,6 +20,7 @@ import { descuentosDeTickets } from '@/lib/descuentos-ticket'
 import { cuentaEfectivoGeneral } from '@/lib/cuenta-pago'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '@/lib/paginar'
+import { fiadosPendientesDeRuta } from '@/lib/cartera-ruta'
 import { invalidarPendientes } from '@/lib/pendientes'
 
 const UMBRAL_ALERTA_DIFERENCIA = 50000
@@ -390,7 +391,7 @@ export default function Liquidacion() {
       delDia('consumos_empleado'),
       supabase.from('cartera_fiados').select('*').eq('despacho_id', d.id).eq('empresa_id', empresaId),
       supabase.from('transferencias_ruta').select('*').eq('despacho_id', d.id).eq('empresa_id', empresaId).order('created_at'),
-      supabase.from('cartera_fiados').select('id, nombre_cliente, cliente_id, saldo, valor_original, estado, fecha_fiado').or(d.ruta_id ? `vendedor_id.eq.${d.vendedor_id},ruta_id.eq.${d.ruta_id}` : `vendedor_id.eq.${d.vendedor_id}`).eq('estado', 'pendiente').eq('empresa_id', empresaId),
+      fiadosPendientesDeRuta({ rutaId: d.ruta_id, vendedorId: d.vendedor_id, empresaId, select: 'id, nombre_cliente, cliente_id, saldo, valor_original, estado, fecha_fiado' }),
       supabase.from('liquidaciones_borrador').select('*').in('despacho_id', grupoIds).in('estado', ['por_aprobar', 'en_curso']).eq('empresa_id', empresaId),
       supabase.from('ventas_ruta').select('id, numero, nombre_cliente, cliente_id, total, valor_domicilio, forma_pago, fecha_pago, ventas_ruta_detalle(sku, nombre, cantidad, precio, subtotal, promo_id)').in('despacho_id', grupoIds).eq('estado', 'activa').eq('empresa_id', empresaId),
     ])

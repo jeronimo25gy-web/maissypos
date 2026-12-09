@@ -28,6 +28,7 @@ import { cargarPromos, promoVigente, precioConPromo } from '@/lib/promociones'
 import { cuentaDeRuta } from '@/lib/cuenta-pago'
 import { registrarMitades } from '@/lib/cantidades'
 import { paginado } from '../../lib/paginar'
+import { fiadosPendientesDeRuta } from '@/lib/cartera-ruta'
 import { cargarRecordatorios, marcarHecho, tocaHoy, TarjetaRecordatorios, RecordatoriosCliente, NuevoRecordatorio } from './Recordatorios'
 
 // Inicio del vendedor: su ruta como dashboard (venta contra meta, cartera,
@@ -176,7 +177,8 @@ export default function MiRuta() {
     const inicio = mes + '-01'
     const [{ data: vehs }, { data: cartera }, { data: desp }, { data: meta }, { data: pendientes }] = await Promise.all([
       vehiculoDeVendedor(empresaId, vend).then(v => ({ data: v ? [v] : [] })),
-      paginado(() => supabase.from('cartera_fiados').select('id, nombre_cliente, cliente_id, saldo, fecha_pago, fecha_fiado').eq('ruta_id', vend.ruta_id).eq('estado', 'pendiente').eq('empresa_id', empresaId).order('fecha_pago', { ascending: true, nullsFirst: false })),
+      // Incluye las deudas de sus clientes hechas en otra ruta o en el punto de venta.
+      fiadosPendientesDeRuta({ rutaId: vend.ruta_id, empresaId }).then(r => ({ ...r, data: r.data.sort((a, b) => (a.fecha_pago || '9999').localeCompare(b.fecha_pago || '9999')) })),
       supabase.from('despachos_encab').select('id').eq('vendedor_id', vend.id).gte('fecha', inicio).lte('fecha', hoy).eq('empresa_id', empresaId),
       supabase.from('metas_ventas').select('meta').eq('ruta_id', vend.ruta_id).eq('mes', mes).eq('empresa_id', empresaId).maybeSingle(),
       supabase.from('despachos_encab').select('id, fecha, estado, rutas(nombre)').eq('vendedor_id', vend.id).in('estado', ['despachado', 'por_aprobar']).eq('empresa_id', empresaId),

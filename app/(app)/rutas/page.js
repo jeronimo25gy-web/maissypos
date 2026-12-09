@@ -18,7 +18,7 @@ import RecaudosRuta from './RecaudosRuta'
 import RecordatoriosRuta from './RecordatoriosRuta'
 import TarjetaCliente from './TarjetaCliente'
 import PreciosEspecialesCliente from '@/components/PreciosEspecialesCliente'
-import BuscarCliente from '@/components/BuscarCliente'
+import BuscarCliente, { normalizarTexto } from '@/components/BuscarCliente'
 import { paginado } from '../../../lib/paginar'
 
 // Rutas: cómo va cada ruta y su rutero por día en el orden de visita. El
@@ -246,9 +246,14 @@ export default function Rutas() {
 
   const delDia = filas.filter(f => f.dia_semana === dia).sort((a, b) => a.orden - b.orden)
   const paradas = armarParadas(delDia, edificios)
-  const q = busqueda.trim().toLowerCase()
-  const coincide = (f) => [f.clientes?.nombre, f.clientes?.edificio, f.clientes?.apto, f.clientes?.direccion, f.clientes?.barrio].join(' ').toLowerCase().includes(q)
-  const visibles = q ? paradas.filter(p => p.filas.some(coincide) || (p.edificio?.nombre || '').toLowerCase().includes(q)) : paradas
+  // Sin tildes y por palabras: "antonio zapata" encuentra a "Antonio José Zapata Rios".
+  const q = normalizarTexto(busqueda)
+  const palabras = q.split(' ').filter(Boolean)
+  const coincide = (f) => { const t = normalizarTexto([f.clientes?.nombre, f.clientes?.edificio, f.clientes?.torre, f.clientes?.apto, f.clientes?.direccion, f.clientes?.barrio, f.clientes?.telefono].join(' ')); return palabras.every(w => t.includes(w)) }
+  const paradaCoincide = (p) => p.filas.some(coincide) || palabras.every(w => normalizarTexto(p.edificio?.nombre).includes(w))
+  const visibles = q ? paradas.filter(paradaCoincide) : paradas
+  // Si el cliente buscado está en el rutero de otro día, se dice cuál.
+  const enOtrosDias = q ? DIAS.filter(d => d.n !== dia).map(d => ({ ...d, n_: filas.filter(f => f.dia_semana === d.n && coincide(f)).length })).filter(d => d.n_ > 0) : []
   const paradasDia = (n) => armarParadas(filas.filter(f => f.dia_semana === n), edificios).length
   const rutaActual = rutas.find(r => r.id === rutaId)
   const vendedorDeRuta = () => resumen?.vendedores?.[0]?.id || null
@@ -654,6 +659,12 @@ export default function Rutas() {
                 </span>
               </div>
               <input value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="Buscar cliente, edificio, apto o barrio" className={campo} style={{ borderColor: C.linea }} />
+              {q && (enOtrosDias.length > 0 || visibles.length === 0) && (
+                <div className="rounded-xl p-3 flex flex-wrap items-center gap-2 text-[14px]" style={{ background: C.ambarF }}>
+                  <span style={{ color: C.ambar }} className="font-bold">{visibles.length === 0 ? (enOtrosDias.length ? `No está el ${nombreDia?.toLowerCase()}. Está el` : `No está en el rutero de ningún día`) : 'También está el'}</span>
+                  {enOtrosDias.map(d => <button key={d.n} type="button" onClick={() => { setDia(d.n); setPanel(null); setFicha(null) }} className="min-h-[36px] px-3 rounded-full font-bold text-[13px] bg-white">{d.nombre}{d.n_ > 1 ? ` · ${d.n_}` : ''}</button>)}
+                </div>
+              )}
               <p className="text-[13px]" style={{ color: C.gris }}>{nombreDia} · {paradas.length} paradas · {delDia.length} clientes · Ámbar: descuento · verde: portero · rojo: debe.{!q && paradas.length > 1 ? ' Para cambiar el orden, arrastre ☰ hasta la posición deseada.' : ''}</p>
               {cargando && !filas.length ? <p className="text-center py-10" style={{ color: C.gris }}>Cargando…</p> : paradas.length === 0 ? (
                 <div className="text-center py-10"><b>Este día no tiene clientes todavía</b></div>
@@ -677,7 +688,7 @@ export default function Rutas() {
                     {e ? (
                       <span className="min-w-0 flex flex-col gap-2">
                         <button type="button" onClick={() => abrirEdificio(e)} className="text-left"><b>{e.nombre}</b><br /><span className="text-[13px]" style={{ color: C.gris }}>{[e.barrio, `${p.filas.length} ${p.filas.length === 1 ? 'apartamento' : 'apartamentos'}`, e.obsequio_sku ? 'portero con obsequio' : null].filter(Boolean).join(' · ')}</span></button>
-                        {porTorre(p.filas.filter(x => !q || coincide(x) || e.nombre.toLowerCase().includes(q))).map(([t, fs], k, g) => (
+                        {porTorre(p.filas.filter(x => !q || coincide(x) || normalizarTexto(e.nombre).includes(q))).map(([t, fs], k, g) => (
                           <span key={t || '-'} className="flex flex-wrap gap-1.5 items-center">{g.length > 1 && <span className="text-[12px] font-extrabold uppercase tracking-wider mr-1" style={{ color: C.gris }}>{nombreTorre(t)}</span>}{fs.map(chip)}</span>
                         ))}
                         {p.filas.some(x => x.id === ficha) && <Ficha f={p.filas.find(x => x.id === ficha)} />}
@@ -732,7 +743,7 @@ export default function Rutas() {
             {tab === 'edificios' && <>
               <div className="flex justify-between gap-2 flex-wrap items-center"><span className="text-[13px]" style={{ color: C.gris }}>{edificiosRuta.length} edificios en esta ruta · seleccione uno para ver o editar sus datos, portería y obsequio</span><Boton tipo="rojo" onClick={() => abrirEdificio(null)}>+ Edificio</Boton></div>
               <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))' }}>
-                {edificiosRuta.filter(e => !q || e.nombre.toLowerCase().includes(q)).map(e => {
+                {edificiosRuta.filter(e => !q || normalizarTexto(e.nombre).includes(q)).map(e => {
                   const n = unicos.filter(f => f.clientes?.edificio_id === e.id).length
                   return (
                     <button key={e.id} type="button" onClick={() => abrirEdificio(e)} className="text-left rounded-2xl p-3 flex flex-col gap-1" style={{ background: C.fondo }}>
