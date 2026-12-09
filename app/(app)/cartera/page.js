@@ -142,6 +142,62 @@ export default function Cartera() {
       .order('fecha_pago'))
     if (data) setFiados(data)
     setCargando(false)
+    cargarCobrados()
+  }
+
+  // Cerrar un crédito sin abono del cliente: cobrarlo al vendedor (oficina) o,
+  // solo Gerencia, darlo por pagado sin registro o por pérdida.
+  const [cerrando, setCerrando] = useState(null) // { f, modo, empleadoId, valor, motivo }
+  const [empleadosCobro, setEmpleadosCobro] = useState([])
+  const [cobrados, setCobrados] = useState([])
+  const [guardandoCierre, setGuardandoCierre] = useState(false)
+  const [errorCierre, setErrorCierre] = useState('')
+  const cargarCobrados = async () => {
+    const { data } = await supabase.from('cargos_empleado').select('id, valor, estado, fecha, concepto, creado_por, empleados(nombre), cartera_fiados(id, nombre_cliente, estado, clientes(nombre))')
+      .eq('empresa_id', getEmpresaId()).eq('origen', 'cartera').neq('estado', 'anulado').order('created_at', { ascending: false }).limit(50)
+    setCobrados(data || [])
+  }
+  const abrirCerrar = async (f) => {
+    setErrorCierre('')
+    if (cerrando?.f.id === f.id) { setCerrando(null); return }
+    let lista = empleadosCobro
+    if (!lista.length) {
+      const { data } = await supabase.from('empleados').select('id, nombre, vendedor_id').eq('empresa_id', getEmpresaId()).eq('activo', true).order('nombre')
+      lista = data || []
+      setEmpleadosCobro(lista)
+    }
+    let vendedorId = f.vendedor_id
+    if (!vendedorId && f.ruta_id) {
+      const { data: v } = await supabase.from('vendedores').select('id').eq('ruta_id', f.ruta_id).eq('empresa_id', getEmpresaId()).limit(1)
+      vendedorId = v?.[0]?.id
+    }
+    const sugerido = lista.find(e => e.vendedor_id && e.vendedor_id === vendedorId)
+    setCerrando({ f, modo: 'vendedor', empleadoId: sugerido?.id || '', valor: String(f.saldo || 0), motivo: '' })
+  }
+  const confirmarCierre = async () => {
+    const { f, modo, empleadoId, valor, motivo } = cerrando
+    const v = parseFloat(valor)
+    if (modo === 'vendedor' && !empleadoId) { setErrorCierre('Escoja a quién se le cobra.'); return }
+    if (modo === 'vendedor' && !(v > 0 && v <= Number(f.saldo))) { setErrorCierre(`El valor va de $1 a ${pesos(f.saldo)}.`); return }
+    if (modo !== 'vendedor' && !motivo.trim()) { setErrorCierre('Escriba el motivo.'); return }
+    setGuardandoCierre(true); setErrorCierre('')
+    const { error } = await supabase.rpc('cerrar_credito', { p_fiado_id: f.id, p_modo: modo, p_empleado_id: modo === 'vendedor' ? empleadoId : null, p_valor: modo === 'vendedor' ? v : null, p_motivo: motivo.trim() || null, p_usuario: usuario.nombre })
+    setGuardandoCierre(false)
+    if (error) { setErrorCierre(error.message); return }
+    setCerrando(null); invalidarPendientes(); cargarFiados()
+  }
+  const clientePago = async (c) => {
+    if (!confirm(`¿El cliente pagó los ${pesos(c.valor)}? El crédito vuelve a Por cobrar para registrar el abono${c.estado === 'descontado' ? `, y a ${c.empleados?.nombre || 'el vendedor'} se le devuelven en la próxima nómina` : ''}.`)) return
+    const { error } = await supabase.rpc('cliente_pago_cobrado', { p_cargo_id: c.id, p_usuario: usuario.nombre })
+    if (error) { alert(error.message); return }
+    cargarFiados()
+  }
+  const anularCobro = async (c) => {
+    const motivo = window.prompt('Por qué se anula el cobro al vendedor')
+    if (!motivo?.trim()) return
+    const { error } = await supabase.rpc('anular_cargo_empleado', { p_cargo_id: c.id, p_motivo: motivo.trim(), p_usuario: usuario.nombre })
+    if (error) { alert(error.message); return }
+    cargarFiados()
   }
 
   const irA = (v) => setVista(v)
@@ -545,6 +601,55 @@ export default function Cartera() {
   )
   const panelMover = (f, g) => panelLigar({ key: 'f:' + f.id, nombre: g.nombre, items: [f] })
 
+  const esGerencia = !!usuario?.gerencia
+  const puedeCerrar = esGerencia || ['admin', 'auxiliar'].includes(usuario?.rol)
+  const botonCerrar = (f) => puedeCerrar && f.estado === 'pendiente' && (
+    <>{' · '}<button onClick={() => abrirCerrar(f)} className="underline font-bold" style={{ color: C.tinta }}>{cerrando?.f.id === f.id ? 'cancelar' : 'cobrar al vendedor u otro cierre'}</button></>
+  )
+  const panelCerrar = (f) => {
+    if (cerrando?.f.id !== f.id) return null
+    const { modo } = cerrando
+    const set = (x) => { setErrorCierre(''); setCerrando(c => ({ ...c, ...x })) }
+    const opciones = [['vendedor', 'Cobrar al vendedor', 'Se descuenta en su nómina'], ...(esGerencia ? [['pagado', 'Ya se pagó', 'Nunca se registró; no mueve plata'], ['perdida', 'Pérdida', 'No se va a cobrar; queda como gasto']] : [])]
+    const quien = empleadosCobro.find(e => e.id === cerrando.empleadoId)
+    return (
+      <div className="rounded-2xl p-3 flex flex-col gap-2.5" style={{ background: C.fondo }}>
+        <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }} role="radiogroup" aria-label="Cómo se cierra">
+          {opciones.map(([k, t, sub]) => (
+            <button key={k} type="button" role="radio" aria-checked={modo === k} onClick={() => set({ modo: k })} className="rounded-xl px-3 py-2 text-left min-h-[52px]"
+              style={modo === k ? { background: '#fff', boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { background: C.suave }}>
+              <b className="block text-[13.5px]">{t}</b><span className="text-[12px]" style={{ color: C.gris }}>{sub}</span>
+            </button>
+          ))}
+        </div>
+        {modo === 'vendedor' && <>
+          <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>A quién se le cobra</span>
+          <div className="flex flex-wrap gap-1.5">
+            {empleadosCobro.map(e => (
+              <button key={e.id} type="button" onClick={() => set({ empleadoId: e.id })} className="px-3 min-h-[36px] rounded-full text-[13px] font-bold border"
+                style={cerrando.empleadoId === e.id ? { background: C.tinta, color: '#fff', borderColor: C.tinta } : { background: '#fff', borderColor: C.linea }}>{e.nombre.split(' ').slice(0, 2).join(' ')}</button>
+            ))}
+          </div>
+          <label className="text-[12.5px] font-bold" style={{ color: C.gris }}>Valor a cobrar (saldo {pesos(f.saldo)})
+            <InputDinero value={cerrando.valor} onChange={e => set({ valor: e.target.value })} className={input + ' font-bold mt-1'} style={{ borderColor: C.linea, color: C.tinta }} />
+          </label>
+        </>}
+        <input value={cerrando.motivo} onChange={e => set({ motivo: e.target.value })} placeholder={modo === 'vendedor' ? 'Nota (opcional)' : 'Motivo (obligatorio)'} aria-label="Motivo" className={input} style={{ borderColor: C.linea, color: C.tinta }} />
+        <span className="text-[12.5px]" style={{ color: C.gris }}>
+          {modo === 'vendedor' ? (parseFloat(cerrando.valor) < Number(f.saldo) ? `El crédito queda debiendo ${pesos(Number(f.saldo) - (parseFloat(cerrando.valor) || 0))}.` : 'El crédito se cierra como cobrado al vendedor. Si el cliente paga después, se le devuelve.')
+            : modo === 'pagado' ? `Se cierra el crédito de ${pesos(f.saldo)} sin entrada de plata a ninguna cuenta.` : `Se cierra el crédito y se registra un gasto de ${pesos(f.saldo)} en Cartera incobrable.`}
+        </span>
+        {errorCierre && <b className="text-[13px]" style={{ color: C.rojo }}>{errorCierre}</b>}
+        <div className="flex gap-2">
+          <button onClick={() => setCerrando(null)} className="flex-1 min-h-[42px] rounded-xl font-bold bg-white">Cancelar</button>
+          <button onClick={confirmarCierre} disabled={guardandoCierre || (modo === 'vendedor' && !quien)} className="flex-1 min-h-[42px] rounded-xl font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>
+            {guardandoCierre ? 'Guardando…' : modo === 'vendedor' ? (quien ? `Cobrar a ${quien.nombre.split(' ')[0]}` : 'Cobrar') : modo === 'pagado' ? 'Cerrar como pagado' : 'Registrar pérdida'}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   const filaCredito = (f, pagado, g) => {
     const dias = f.fecha_pago ? diasEntre(hoy, f.fecha_pago) : null
     const abonado = (f.valor_original || 0) - (f.saldo || 0)
@@ -560,6 +665,7 @@ export default function Cartera() {
               {etiquetaOrigen(f)}{f.es_saldo_inicial ? ' · saldo anterior' : ''}
               {' · '}<button onClick={() => toggleAbonos(f)} className="underline font-bold" style={{ color: C.tinta }}>{abonado > 0 && !pagado ? `abonado ${pesos(abonado)}` : 'ver abonos'}</button>
               {!pagado && g && botonMover(f, g)}
+              {!pagado && botonCerrar(f)}
             </span>
           </div>
           <div className="text-right shrink-0 tabular-nums">
@@ -572,6 +678,7 @@ export default function Cartera() {
         </div>
         {panelAbono(f.id)}
         {g && panelMover(f, g)}
+        {!pagado && panelCerrar(f)}
         {listaAbonos(f)}
       </div>
     )
@@ -620,8 +727,9 @@ export default function Cartera() {
               Crédito del {fechaCorta(f.fecha_fiado)}{f.fecha_pago ? ` · ${f.fecha_pago < hoy ? 'venció' : 'vence'} el ${fechaCorta(f.fecha_pago)}` : ''}{(f.valor_original || 0) > (f.saldo || 0) ? ` · abonado ${pesos(f.valor_original - f.saldo)} de ${pesos(f.valor_original)}` : ''}{f.es_saldo_inicial ? ' · saldo anterior' : ''}
               {' · '}<button onClick={() => toggleAbonos(f)} className="underline font-bold" style={{ color: C.tinta }}>{verAbonos === f.id ? 'ocultar abonos' : 'ver abonos'}</button>
               {botonMover(f, g)}
+              {botonCerrar(f)}
             </p>
-            {panelAbono(f.id)}{panelMover(f, g)}{listaAbonos(f)}
+            {panelAbono(f.id)}{panelMover(f, g)}{panelCerrar(f)}{listaAbonos(f)}
           </div>
         ) : filaCredito(f, pagado, g))}</div>}
       </article>
@@ -783,6 +891,25 @@ export default function Cartera() {
             {grupos.map(g => tarjetaCliente(g, false))}
           </div>
         ))}
+
+        {vista === 'pendientes' && !cargando && cobrados.length > 0 && !q && !origenFiltro && !estadoFiltro && (
+          <section className="bg-white rounded-[18px] p-3.5 flex flex-col">
+            <h2 className="font-extrabold text-[17px] pb-1" style={titulo}>Cobrados al vendedor</h2>
+            {cobrados.map(c => (
+              <div key={c.id} className="py-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5" style={{ borderTop: `1px solid ${C.linea}` }}>
+                <span className="flex-1 min-w-[200px] text-[13px] leading-snug">
+                  <b className="block">{c.cartera_fiados?.clientes?.nombre || c.cartera_fiados?.nombre_cliente || 'Cliente'}</b>
+                  <span style={{ color: C.gris }}>{c.empleados?.nombre} · {fechaCorta(c.fecha)} · {c.estado === 'cargado' ? 'se descuenta en la próxima nómina' : 'descontado en nómina'}</span>
+                </span>
+                <b className="tabular-nums">{pesos(c.valor)}</b>
+                <span className="flex gap-2">
+                  <button onClick={() => clientePago(c)} className="px-3 min-h-[36px] rounded-lg text-[13px] font-bold" style={{ background: C.fondo }}>El cliente pagó</button>
+                  {esGerencia && c.estado === 'cargado' && <button onClick={() => anularCobro(c)} className="px-3 min-h-[36px] rounded-lg text-[13px] font-bold" style={{ background: C.fondo }}>Anular</button>}
+                </span>
+              </div>
+            ))}
+          </section>
+        )}
 
         {vista === 'pendientes' && !cargando && gruposGrupo.length > 0 && !q && !origenFiltro && !estadoFiltro && (
           <section className="flex flex-col gap-2.5">
