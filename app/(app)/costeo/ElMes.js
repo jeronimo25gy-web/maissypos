@@ -133,7 +133,7 @@ export default function ElMes() {
     let sinClasificar = 0
     ;(gastos || []).forEach(g => {
       const tipo = tipoCostoPorCategoria[g.categoria]
-      if (tipo === 'costo_fijo') costosFijos += g.valor || 0
+      if (tipo === 'costo_fijo' || tipo === 'administrativo') costosFijos += g.valor || 0
       else if (tipo === 'cif') cif += g.valor || 0
       else sinClasificar += g.valor || 0
     })

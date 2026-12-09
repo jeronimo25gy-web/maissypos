@@ -172,7 +172,7 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
           {produce
             ? <Kpi rotulo="Gastos de planta" valor={$(porClase('cif'))} />
             : <Kpi rotulo="Distribución" valor={$(porClase('distribucion'))} />}
-          <Kpi rotulo="Fijos administrativos" valor={$(porClase('costo_fijo'))} nota={porClase('financiero') ? `Financieros ${$(porClase('financiero'))}` : 'Gastos fijos de la empresa'} />
+          <Kpi rotulo="Administrativos" valor={$(porClase('costo_fijo') + porClase('administrativo'))} nota={porClase('financiero') ? `Financieros ${$(porClase('financiero'))}` : 'Fijos y de operación de la empresa'} />
           {sinClase.length
             ? <Kpi rotulo="Categorías sin clasificar" valor={sinClase.length} rojo />
             : <Kpi rotulo="Sin soporte" valor={sinSoporte} rojo={sinSoporte > 0} nota={sinSoporte ? 'Gastos sin foto de la factura' : 'Todos con soporte'} />}
