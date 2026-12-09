@@ -15,6 +15,8 @@ import { useDestino } from '@/lib/destino'
 import Puntos from './Puntos'
 import MapaRutas from './MapaRutas'
 import RecaudosRuta from './RecaudosRuta'
+import RecordatoriosRuta from './RecordatoriosRuta'
+import TarjetaCliente from './TarjetaCliente'
 import PreciosEspecialesCliente from '@/components/PreciosEspecialesCliente'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '../../../lib/paginar'
@@ -26,7 +28,7 @@ import { paginado } from '../../../lib/paginar'
 // La pantalla de antes quedó en /rutas-anterior.
 const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)', rojoF: 'var(--rojo-suave)', amarillo: 'var(--acento)', ambar: '#8A5A00', ambarF: '#FFF4CC', verde: '#2E5E3A', verdeF: '#E6F0E8' }
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
-const TABS = [['rutero', 'Rutero'], ['recaudos', 'Recaudos del día'], ['mapa', 'Mapa'], ['clientes', 'Clientes'], ['edificios', 'Edificios'], ['puntos', 'Puntos'], ['descuentos', 'Descuentos']]
+const TABS = [['rutero', 'Rutero'], ['recordatorios', 'Recordatorios'], ['recaudos', 'Recaudos del día'], ['mapa', 'Mapa'], ['clientes', 'Clientes'], ['edificios', 'Edificios'], ['puntos', 'Puntos'], ['descuentos', 'Descuentos']]
 const TIPOS = [['casa', 'Casa'], ['edificio', 'Edificio'], ['unidad', 'Unidad'], ['negocio', 'Negocio']]
 const FRECUENCIAS = [[7, 'Cada 8 días'], [15, 'Cada 15 días'], [3, '2 veces por semana'], [30, 'Cada mes']]
 const fmt = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO')
@@ -83,6 +85,7 @@ export default function Rutas() {
   const [guardando, setGuardando] = useState(false)
   const [solicitudes, setSolicitudes] = useState([])
   const [sugeridos, setSugeridos] = useState([])
+  const [tarjeta, setTarjeta] = useState(null) // { tipo: 'solicitud' | 'sugerido', item } tarjeta del cliente abierta
   const [filtro, setFiltro] = useState('todos')
   const listaRef = useRef(null)
   const arrastreRef = useRef(null)
@@ -546,6 +549,7 @@ export default function Rutas() {
         {dato('Compras', v?.ultima ? `Última ${diasDesde(v.ultima) === 0 ? 'hoy' : `hace ${diasDesde(v.ultima)} días`}${v.mes ? ` · este mes ${fmt(v.mes)}` : ''}` : 'Nunca ha comprado')}
         {pr && <span className="col-span-full">{dato('Descuento', pr.map(p => `${nombreProducto(p.sku)} a ${fmt(p.precio_especial)}`).join(' · '))}</span>}
         <span className="col-span-full flex gap-2 flex-wrap">
+          <Boton tipo="tinta" onClick={() => setTarjeta({ tipo: 'cliente', item: { cliente_id: f.cliente_id } })}>Ver tarjeta</Boton>
           <Boton tipo="tinta" onClick={() => abrirEditar(f)}>Editar datos</Boton>
           {esAdmin && <Boton tipo="tinta" onClick={() => setPanel({ descuento: f.cliente_id, nombre: nombreCliente(c) })}>{pr ? 'Cambiar descuento' : 'Poner descuento'}</Boton>}
           <Boton tipo="tinta" onClick={() => abrirMover(f)}>Mover</Boton>
@@ -600,19 +604,33 @@ export default function Rutas() {
             {solicitudes.length > 0 && <b>El vendedor pide sacar {solicitudes.length === 1 ? 'a 1 cliente' : `a ${solicitudes.length} clientes`}</b>}
             {solicitudes.map(sol => (
               <div key={sol.id} className="bg-white rounded-xl p-3 flex flex-wrap items-center gap-3">
-                <span className="flex-1 min-w-[200px] text-sm"><b>{sol.clientes?.nombre}</b><br /><b>{sol.motivo}</b>{sol.detalle ? ` · ${sol.detalle}` : ''}<br /><span style={{ color: C.gris }}>{sol.dia_semana ? `Del ${DIAS.find(d => d.n === sol.dia_semana)?.nombre.toLowerCase()}` : 'De todos los días'} · lo pidió {sol.pedido_por || sol.vendedores?.nombre || 'el vendedor'}</span></span>
+                <span className="flex-1 min-w-[200px] text-sm"><button type="button" onClick={() => setTarjeta({ tipo: 'solicitud', item: sol })} className="font-bold underline decoration-dotted underline-offset-4 text-left">{sol.clientes?.nombre}</button><br /><b>{sol.motivo}</b>{sol.detalle ? ` · ${sol.detalle}` : ''}<br /><span style={{ color: C.gris }}>{sol.dia_semana ? `Del ${DIAS.find(d => d.n === sol.dia_semana)?.nombre.toLowerCase()}` : 'De todos los días'} · lo pidió {sol.pedido_por || sol.vendedores?.nombre || 'el vendedor'}</span></span>
                 <Boton onClick={() => resolverSolicitud(sol, false)}>Dejarlo</Boton><Boton tipo="tinta" onClick={() => resolverSolicitud(sol, true)}>Sacar</Boton>
               </div>
             ))}
             {sugeridos.length > 0 && <b className="pt-1">Llevan 3 visitas seguidas sin comprar</b>}
             {sugeridos.map(sg => (
               <div key={sg.cliente_id} className="bg-white rounded-xl p-3 flex flex-wrap items-center gap-3">
-                <span className="flex-1 min-w-[200px] text-sm"><b>{sg.clientes?.nombre}</b><br /><span style={{ color: C.gris }}>Sin comprar desde el {new Date(sg.desde + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })}</span></span>
+                <span className="flex-1 min-w-[200px] text-sm"><button type="button" onClick={() => setTarjeta({ tipo: 'sugerido', item: sg })} className="font-bold underline decoration-dotted underline-offset-4 text-left">{sg.clientes?.nombre}</button><br /><span style={{ color: C.gris }}>Sin comprar desde el {new Date(sg.desde + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })}</span></span>
                 <Boton onClick={() => mantenerSugerido(sg)}>Dejarlo en la ruta</Boton><Boton tipo="tinta" onClick={() => sacarSugerido(sg)}>Sacar de la ruta</Boton>
               </div>
             ))}
           </div>
         )}
+
+        {tarjeta && (() => {
+          const { tipo, item } = tarjeta
+          const cerrarY = (fn) => async () => { await fn(); setTarjeta(null) }
+          return (
+            <TarjetaCliente clienteId={item.cliente_id} rutaId={rutaId} usuario={usuario} onCerrar={() => setTarjeta(null)}
+              motivo={tipo === 'cliente' ? null : tipo === 'solicitud'
+                ? { titulo: `${item.pedido_por || item.vendedores?.nombre || 'El vendedor'} pide sacarlo`, texto: [item.motivo, item.detalle].filter(Boolean).join(' · ') }
+                : { titulo: '3 visitas seguidas sin comprar', texto: `sin comprar desde el ${new Date(item.desde + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })}` }}
+              acciones={tipo === 'cliente' ? null : tipo === 'solicitud'
+                ? <><Boton onClick={cerrarY(() => resolverSolicitud(item, false))}>Dejarlo</Boton><Boton tipo="tinta" onClick={cerrarY(() => resolverSolicitud(item, true))}>Sacar</Boton></>
+                : <><Boton onClick={cerrarY(() => mantenerSugerido(item))}>Dejarlo en la ruta</Boton><Boton tipo="tinta" onClick={cerrarY(() => sacarSugerido(item))}>Sacar de la ruta</Boton></>} />
+          )
+        })()}
 
         <div className="flex gap-1 bg-white rounded-full p-1 w-max max-w-full overflow-x-auto" role="tablist">
           {TABS.map(([id, n]) => (
@@ -727,6 +745,7 @@ export default function Rutas() {
               </div>
             </>}
 
+            {tab === 'recordatorios' && <RecordatoriosRuta key={rutaId} rutaId={rutaId} usuario={usuario} />}
             {tab === 'recaudos' && <RecaudosRuta rutaId={rutaId} />}
             {tab === 'mapa' && <MapaRutas rutaId={rutaId} filas={filas} edificios={edificios} dia={dia} setDia={setDia} vendedor={resumen?.vendedores?.[0]?.nombre} />}
 

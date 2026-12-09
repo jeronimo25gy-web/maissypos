@@ -28,6 +28,7 @@ import { cargarPromos, promoVigente, precioConPromo } from '@/lib/promociones'
 import { cuentaDeRuta } from '@/lib/cuenta-pago'
 import { registrarMitades } from '@/lib/cantidades'
 import { paginado } from '../../lib/paginar'
+import { cargarRecordatorios, marcarHecho, tocaHoy, TarjetaRecordatorios, RecordatoriosCliente, NuevoRecordatorio } from './Recordatorios'
 
 // Inicio del vendedor: su ruta como dashboard (venta contra meta, cartera,
 // vehiculo), el rutero del dia (ficha completa de cada cliente, organizar el
@@ -108,6 +109,8 @@ export default function MiRuta() {
   const [ficha, setFicha] = useState(null) // { id?, puesto, campos }
   const [guardando, setGuardando] = useState(false)
   const [clave, setClave] = useState({ nueva: '', repetir: '', msg: '' })
+  const [recordatorios, setRecordatorios] = useState({ pendientes: [], hechosHoy: [] })
+  const [nuevoRec, setNuevoRec] = useState(null) // { cliente? } mientras se anota uno
 
   useEffect(() => {
     const u = localStorage.getItem('maissy_usuario')
@@ -210,6 +213,7 @@ export default function MiRuta() {
     cargarCarro(vend)
     cargarVisitas(vend.ruta_id)
     cargarPorConfirmar(vend)
+    cargarRecordatorios(vend.id).then(setRecordatorios)
     const [{ data: emp }, { data: cls }] = await Promise.all([
       supabase.from('empresas').select('nombre, nit, telefono, logo_url').eq('id', empresaId).maybeSingle(),
       paginado(() => supabase.from('clientes').select('id, nombre, telefono, direccion, apto, edificio, barrio, notas, frecuencia_dias').eq('ruta_id', vend.ruta_id).eq('estado', true).eq('empresa_id', empresaId).order('nombre')),
@@ -555,6 +559,12 @@ export default function MiRuta() {
     setGuardando(false)
   }
 
+  const recargarRecordatorios = () => vendedor && cargarRecordatorios(vendedor.id).then(setRecordatorios)
+  const recordatorioHecho = async (r, hecho = true) => {
+    if (await marcarHecho(r, usuario, hecho)) recargarRecordatorios()
+  }
+  const recordatoriosDe = (clienteId) => recordatorios.pendientes.filter(r => r.cliente_id === clienteId && tocaHoy(r))
+
   const cambiarDia = (d) => { setDia(d); setAbierto(null); setOrden(null); if (vendedor?.ruta_id) cargarRutero(vendedor.ruta_id, d) }
 
   const deudaDe = (c) => (datos?.cartera || [])
@@ -756,6 +766,7 @@ export default function MiRuta() {
                             <span className="font-bold leading-snug">{enEdificio ? etiquetaApto(c) : c.nombre}</span>
                             {!enEdificio && lineaDireccion(c) && <span className="text-[13px] leading-snug" style={{ color: GRIS }}>{lineaDireccion(c)}</span>}
                             {c.notas && !esteAbierto && <span className="text-[13px] leading-snug" style={{ color: '#8A5A00' }}>{c.notas}</span>}
+                            {!esteAbierto && esHoy && recordatoriosDe(c.id).map(r => <span key={r.id} className="self-start text-[12px] font-bold px-2 py-0.5 rounded-full max-w-full truncate" style={{ background: '#FFF4CC', color: '#8A5A00' }}>Recordar: {r.texto}</span>)}
                             {f.reprogramado && <span className="text-[13px] leading-snug" style={{ color: '#8A5A00' }}>Reprogramado el {fechaCortaDe(f.reprogramado.fecha)}{f.reprogramado.nota ? ` · ${f.reprogramado.nota}` : ''}</span>}
                             {preciosCliente[c.id] && <span className="text-[12px] font-bold" style={{ color: '#8A5A00' }}>Tiene descuento</span>}
                             {!esteAbierto && pendienteDe(c) > 0 && <span className="self-start text-[12px] font-bold px-2 py-0.5 rounded-full tabular-nums" style={{ background: '#FBE9E9', color: '#C41230' }}>Cartera {fmt(pendienteDe(c))}</span>}
@@ -780,6 +791,7 @@ export default function MiRuta() {
                                   <button onClick={() => setReprogramar({ c, fecha: proximosDias()[0], nota: '' })} className={boton} style={{ background: '#FFF4CC', color: '#8A5A00' }}>Reprogramar</button>
                                 </div>
                               )}
+                            {(recordatoriosDe(c.id).length > 0 || esHoy) && <RecordatoriosCliente lista={recordatoriosDe(c.id)} onHecho={(r) => recordatorioHecho(r)} onNuevo={() => setNuevoRec({ cliente: c })} />}
                             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm rounded-xl p-3" style={{ background: FONDO }}>
                               {c.edificio && <><dt style={{ color: GRIS }}>Edificio</dt><dd className="font-bold">{c.edificio}</dd></>}
                               {c.apto && <><dt style={{ color: GRIS }}>Apto / piso</dt><dd className="font-bold">{c.apto}</dd></>}
@@ -875,6 +887,9 @@ export default function MiRuta() {
                 </div>
               </div>
               )}
+
+              <TarjetaRecordatorios pendientes={recordatorios.pendientes} hechosHoy={recordatorios.hechosHoy}
+                onNuevo={() => setNuevoRec({})} onHecho={(r) => recordatorioHecho(r)} onDeshacer={(r) => recordatorioHecho(r, false)} />
 
               <div className="bg-white rounded-2xl p-3.5 flex flex-col gap-3">
                 <div className="flex items-center gap-3">
@@ -1183,6 +1198,11 @@ export default function MiRuta() {
             <p className="text-[12.5px] text-center" style={{ color: GRIS }}>Llega solo a tu cierre del día. La deuda baja cuando aprueben tu liquidación.</p>
           </div>
         </div>
+      )}
+
+      {nuevoRec && vendedor && (
+        <NuevoRecordatorio inicial={nuevoRec} clientes={todos} vendedor={vendedor} usuario={usuario}
+          onCerrar={() => setNuevoRec(null)} onGuardado={() => { setNuevoRec(null); recargarRecordatorios() }} />
       )}
 
       {reprogramar && (
