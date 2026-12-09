@@ -10,6 +10,8 @@ import { grupoDespacho } from '@/lib/orden-productos'
 export const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: '#F3F1EA', suave: '#EFEDE6', linea: '#B8B4AA' }
 export const TITULO = 'var(--font-titulo), Georgia, serif'
 export const n = (v) => Math.round(Number(v) || 0).toLocaleString('es-CO')
+// Cantidades: conservan la media unidad (70,5 huevos), sin redondear.
+export const cant = (v) => (Number(v) || 0).toLocaleString('es-CO', { maximumFractionDigits: 3 })
 // Con pocos productos (Arepas) va solo el frente: alla casi no hay
 // transferencias ni creditos, y salen dos despachos por hoja carta.
 const MAX_SOLO_FRENTE = 10
@@ -36,7 +38,7 @@ export async function cargarHoja(d, empresaId) {
   ;(lts || []).forEach(l => { const m = (lotes[l.sku] = lotes[l.sku] || {}); m[l.fecha_lote] = (m[l.fecha_lote] || 0) + Number(l.cantidad || 0) })
   const productos = (prods || []).filter(p => cant[p.sku] > 0).map(p => ({
     ...p, cantidad: cant[p.sku],
-    lote: lotes[p.sku] ? Object.entries(lotes[p.sku]).sort(([a], [b]) => a.localeCompare(b)).map(([f, q]) => `${f === d.fecha ? 'hoy' : 'del ' + fechaCorta(f)} ${n(q)}`).join(' · ') : '',
+    lote: lotes[p.sku] ? Object.entries(lotes[p.sku]).sort(([a], [b]) => a.localeCompare(b)).map(([f, q]) => `${f === d.fecha ? 'hoy' : 'del ' + fechaCorta(f)} ${cant(q)}`).join(' · ') : '',
   }))
   const grupos = productos.reduce((acc, p) => { const g = grupoDespacho(p); const x = acc.find(y => y.nombre === g); if (x) x.items.push(p); else acc.push({ nombre: g, items: [p] }); return acc }, [])
   return {
@@ -86,7 +88,7 @@ export function Frente({ h, empresa, logo }) {
             ...g.items.map(p => (
               <tr key={p.sku}>
                 <td style={td}>{p.nombre}{p.lote && <span style={{ display: 'block', fontSize: 9, color: C.gris, lineHeight: 1.1 }}>{p.lote}</span>}</td>
-                <td style={num}>{n(p.cantidad)}</td><td style={esc} /><td style={esc} />
+                <td style={num}>{cant(p.cantidad)}</td><td style={esc} /><td style={esc} />
               </tr>
             )),
           ])}

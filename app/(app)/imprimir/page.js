@@ -8,7 +8,7 @@ import { generarYCompartirPDF } from '@/lib/compartir'
 import { puedeVerModulo } from '@/lib/permisos'
 import { logoRecortado } from '@/lib/cuenta-pago'
 import DocumentoAEscala from '@/components/DocumentoAEscala'
-import { C, TITULO, n, nombreRuta, cargarHoja, Frente, Reverso } from '@/components/HojaDespacho'
+import { C, TITULO, n, cant, nombreRuta, cargarHoja, Frente, Reverso } from '@/components/HojaDespacho'
 
 // Si el contenido (muchos productos) es más alto que la hoja, se achica un
 // poco para que quepa entero en una sola media carta y no salte a otra hoja.
@@ -149,7 +149,7 @@ export default function Imprimir() {
                 <button key={d.id} type="button" aria-pressed={on} onClick={() => setSel(prev => { const x = new Set(prev); if (x.has(d.id)) x.delete(d.id); else x.add(d.id); return x })}
                   className="bg-white rounded-2xl p-4 text-left flex flex-col gap-0.5" style={{ boxShadow: on ? `inset 0 0 0 2px ${C.tinta}` : 'none', opacity: on ? 1 : 0.6 }}>
                   <b>{nombreRuta(d.rutas?.nombre)}</b>
-                  <span className="text-sm" style={{ color: C.gris }}>{d.vendedores?.nombre || 'Sin vendedor'} · {n(d.total_und)} unidades</span>
+                  <span className="text-sm" style={{ color: C.gris }}>{d.vendedores?.nombre || 'Sin vendedor'} · {cant(d.total_und)} unidades</span>
                 </button>
               )
             })}
