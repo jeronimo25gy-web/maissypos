@@ -108,8 +108,7 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
 
   return (
     <section className="flex flex-col gap-3" aria-label={`Hoja del día de ${cuenta.nombre}`}>
-      {datos.salidas && <PorPagar salidas={datos.salidas} cuenta={cuenta} datos={datos} usuario={usuario} onPagar={pagar} onCambio={onCambio} />}
-      <div className="bg-white rounded-[18px] p-4 flex flex-col gap-3">
+      <div id="hoja-cuenta" className="bg-white rounded-[18px] p-4 flex flex-col gap-3 scroll-mt-28">
         <div className="flex flex-wrap justify-between items-center gap-2">
           <h2 className="text-[21px] leading-[26px] font-extrabold m-0 first-letter:uppercase" style={titulo}>{cuenta.nombre} · {fechaLarga(fecha)}</h2>
           <div className="flex items-center gap-1.5 flex-wrap">
@@ -193,6 +192,7 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
           <button type="button" onClick={guardarArqueo} disabled={guardando || !escrito} className="min-h-[46px] rounded-xl font-bold text-white disabled:opacity-40" style={{ background: 'var(--primario)' }}>{guardando ? 'Guardando…' : efectivo ? 'Guardar arqueo' : 'Guardar cuadre'}</button>
         </div>
       </div>
+      {datos.salidas && <PorPagar salidas={datos.salidas} cuenta={cuenta} datos={datos} usuario={usuario} onPagar={pagar} onCambio={onCambio} />}
     </section>
   )
 }

@@ -112,7 +112,7 @@ export default function Caja() {
                 const estado = alDia(c) ? ['verde', c.tipo === 'efectivo' ? 'Arqueada hoy' : 'Arqueada esta semana']
                   : dias == null ? ['rojo', 'Sin arqueos'] : dias > (c.tipo === 'efectivo' ? 1 : 7) ? ['rojo', `Sin arqueo hace ${dias} días`] : ['ambar', 'Arqueo pendiente']
                 return (
-                  <button key={c.id} type="button" role="radio" aria-checked={activa} onClick={() => escoger(c.id)} data-fila
+                  <button key={c.id} type="button" role="radio" aria-checked={activa} onClick={() => { escoger(c.id); setTimeout(() => document.getElementById('hoja-cuenta')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60) }} data-fila
                     className="bg-white rounded-[18px] p-3.5 text-left flex flex-col gap-2 min-w-0 transition-shadow"
                     style={activa ? { boxShadow: `inset 0 0 0 2px ${C.tinta}` } : undefined}>
                     <span className="flex justify-between items-start gap-2">
