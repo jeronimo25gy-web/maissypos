@@ -20,7 +20,7 @@ import { descuentosDeTickets } from '@/lib/descuentos-ticket'
 import { cuentaEfectivoGeneral } from '@/lib/cuenta-pago'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '@/lib/paginar'
-import { fiadosPendientesDeRuta } from '@/lib/cartera-ruta'
+import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta } from '@/lib/cartera-ruta'
 import { invalidarPendientes } from '@/lib/pendientes'
 
 const UMBRAL_ALERTA_DIFERENCIA = 50000
@@ -68,17 +68,22 @@ export default function Liquidacion() {
   // a cada credito (ese abono ya esta descontado del saldo que se ve).
   const [guardadaAlAbrir, setGuardadaAlAbrir] = useState(null)
   const [abonosPreviosPorCredito, setAbonosPreviosPorCredito] = useState({})
-  // Clientes de la ruta, para fiar escogiendo el cliente (queda ligado a su cartera).
+  // Clientes de toda la empresa, para fiar escogiendo el cliente: el crédito queda
+  // en la cartera de la ruta que lo atiende. Los de esta ruta van primero.
   const [clientesRuta, setClientesRuta] = useState([])
+  const deEstaRuta = (x) => !despachoSel?.ruta_id || x.ruta_id === despachoSel.ruta_id
+  // Créditos de esta ruta o de su vendedor (para juntar por nombre los que no tienen cliente).
+  const creditoPropio = (f) => deEstaRuta(f) || (despachoSel?.vendedor_id && f.vendedor_id === despachoSel.vendedor_id)
   const opcionCliente = (c) => [c.nombre, [c.edificio, c.apto].filter(Boolean).filter(t => !c.nombre.includes(t)).join(' ')].filter(Boolean).join(' · ')
-  const clienteDeOpcion = (texto) => clientesRuta.find(c => opcionCliente(c).toLowerCase() === (texto || '').trim().toLowerCase())
+  // Lo escrito a mano solo se liga a un cliente de esta ruta; uno de otra ruta se escoge de la lista.
+  const clienteDeOpcion = (texto) => clientesRuta.filter(deEstaRuta).find(c => opcionCliente(c).toLowerCase() === (texto || '').trim().toLowerCase())
   // Clientes que ya deben en Cartera (rutas sin rutero: el cliente solo existe
   // como nombre en sus créditos). Escogerlo suma el crédito a la misma cuenta.
   const normNombre = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim()
   const deudoresRuta = () => {
-    const vistos = new Set(clientesRuta.map(c => normNombre(opcionCliente(c))))
+    const vistos = new Set(clientesRuta.filter(deEstaRuta).map(c => normNombre(opcionCliente(c))))
     const lista = []
-    fiadosPendientes.forEach(f => {
+    fiadosPendientes.filter(creditoPropio).forEach(f => {
       const k = normNombre(f.nombre_cliente)
       if (!k || vistos.has(k) || (f.cliente_id && clientesRuta.some(c => c.id === f.cliente_id))) return
       vistos.add(k); lista.push(f)
@@ -87,14 +92,14 @@ export default function Liquidacion() {
   }
   // Se arma al pintar (usa $, que se define más abajo).
   const opcionesCredito = () => [
-    ...clientesRuta.map(c => ({ ...c, id: 'c:' + c.id, nombre: opcionCliente(c), nombreCredito: opcionCliente(c), clienteId: c.id, detalle: (() => { const d = fiadosPendientes.filter(x => x.cliente_id === c.id).reduce((t, x) => t + Number(x.saldo || 0), 0); return d ? `Ya debe ${$(d)}` : '' })() })),
-    ...deudoresRuta().map(f => ({ id: 'd:' + f.id, nombre: f.nombre_cliente, nombreCredito: f.nombre_cliente, clienteId: f.cliente_id || null, detalle: `Ya debe ${$(fiadosPendientes.filter(x => normNombre(x.nombre_cliente) === normNombre(f.nombre_cliente)).reduce((t, x) => t + Number(x.saldo || 0), 0))}` })),
+    ...clientesRuta.map(c => ({ ...c, id: 'c:' + c.id, nombre: opcionCliente(c), nombreCredito: opcionCliente(c), clienteId: c.id, detalle: (() => { const d = fiadosPendientes.filter(x => x.cliente_id === c.id).reduce((t, x) => t + Number(x.saldo || 0), 0); return [otraRuta(c, despachoSel?.ruta_id) && `Lo cobra ${otraRuta(c, despachoSel?.ruta_id)}`, c.barrio, d ? `Ya debe ${$(d)}` : ''].filter(Boolean).join(' · ') })() })),
+    ...deudoresRuta().map(f => ({ id: 'd:' + f.id, nombre: f.nombre_cliente, nombreCredito: f.nombre_cliente, clienteId: f.cliente_id || null, detalle: `Ya debe ${$(fiadosPendientes.filter(creditoPropio).filter(x => normNombre(x.nombre_cliente) === normNombre(f.nombre_cliente)).reduce((t, x) => t + Number(x.saldo || 0), 0))}` })),
   ]
   const elegirCliente = (texto) => {
     const c = clienteDeOpcion(texto)
     if (c) return { nombre: texto, cliente_id: c.id }
     const k = normNombre(texto)
-    const deudor = k && fiadosPendientes.find(f => normNombre(f.nombre_cliente) === k)
+    const deudor = k && fiadosPendientes.filter(creditoPropio).find(f => normNombre(f.nombre_cliente) === k)
     if (deudor) return { nombre: deudor.nombre_cliente, cliente_id: deudor.cliente_id || null }
     return { nombre: texto, cliente_id: null }
   }
@@ -360,7 +365,7 @@ export default function Liquidacion() {
     setReaperturas([])
     cargarReaperturas(d.id)
     setClientesRuta([])
-    if (d.ruta_id) supabase.from('clientes').select('id, nombre, apto, edificio').eq('ruta_id', d.ruta_id).eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre').then(({ data }) => setClientesRuta(data || []))
+    clientesDeEmpresa({ empresaId: getEmpresaId(), rutaId: d.ruta_id }).then(setClientesRuta)
     const grupoIds = d._grupoIds && d._grupoIds.length > 0 ? d._grupoIds : [d.id]
     setGrupoDespachoIds(grupoIds)
     const fecha = d.fecha
@@ -391,7 +396,7 @@ export default function Liquidacion() {
       delDia('consumos_empleado'),
       supabase.from('cartera_fiados').select('*').eq('despacho_id', d.id).eq('empresa_id', empresaId),
       supabase.from('transferencias_ruta').select('*').eq('despacho_id', d.id).eq('empresa_id', empresaId).order('created_at'),
-      fiadosPendientesDeRuta({ rutaId: d.ruta_id, vendedorId: d.vendedor_id, empresaId, select: 'id, nombre_cliente, cliente_id, saldo, valor_original, estado, fecha_fiado' }),
+      creditosPendientesEmpresa({ empresaId, rutaId: d.ruta_id, select: 'id, nombre_cliente, cliente_id, saldo, valor_original, estado, fecha_fiado' }),
       supabase.from('liquidaciones_borrador').select('*').in('despacho_id', grupoIds).in('estado', ['por_aprobar', 'en_curso']).eq('empresa_id', empresaId),
       supabase.from('ventas_ruta').select('id, numero, nombre_cliente, cliente_id, total, valor_domicilio, forma_pago, fecha_pago, ventas_ruta_detalle(sku, nombre, cantidad, precio, subtotal, promo_id)').in('despacho_id', grupoIds).eq('estado', 'activa').eq('empresa_id', empresaId),
     ])
@@ -1734,7 +1739,7 @@ export default function Liquidacion() {
                       <div key={i} className="flex flex-col gap-2 py-2" style={{ borderTop: i ? `1px solid ${C.suave}` : 0 }}>
                         <div className={'grid gap-2 items-center grid-cols-[1fr_36px] sm:grid-cols-[minmax(0,1fr)_130px_36px]'}>
                           <div className="min-w-0 col-span-2 sm:col-span-1">
-                            <BuscarCliente clientes={fiadosPendientes.map(f => ({ id: f.id, nombre: f.nombre_cliente, detalle: `Debe ${$(f.saldo)}${f.fecha_fiado ? ' · crédito del ' + f.fecha_fiado.slice(8, 10) + '/' + f.fecha_fiado.slice(5, 7) : ''}` }))}
+                            <BuscarCliente clientes={fiadosPendientes.map(f => ({ id: f.id, nombre: f.nombre_cliente, detalle: [`Debe ${$(f.saldo)}`, f.fecha_fiado && 'crédito del ' + f.fecha_fiado.slice(8, 10) + '/' + f.fecha_fiado.slice(5, 7), otraRuta(f, despachoSel?.ruta_id)].filter(Boolean).join(' · ') }))}
                               value={p.cartera_fiados_id === '__otro__' ? '' : p.cartera_fiados_id}
                               onChange={id => actualizarPago(i, { cartera_fiados_id: id || '', nombre_manual: '' })}
                               libre={p.cartera_fiados_id === '__otro__' ? p.nombre_manual : ''} onLibre={t => actualizarPago(i, t ? { cartera_fiados_id: '__otro__', nombre_manual: t } : { cartera_fiados_id: '', nombre_manual: '' })}

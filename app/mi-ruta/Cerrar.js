@@ -12,7 +12,7 @@ import { subirSoporte, leerComprobante } from '@/lib/soportes'
 import CampoFecha from '@/components/CampoFecha'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '../../lib/paginar'
-import { fiadosPendientesDeRuta } from '@/lib/cartera-ruta'
+import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta } from '@/lib/cartera-ruta'
 
 // Cerrar mi ruta: la autoliquidacion del vendedor dentro de Mi ruta (antes
 // era el kiosco). Misma logica y mismos datos que el kiosco: lo que se envia
@@ -134,8 +134,9 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
       supabase.from('configuracion').select('valor').eq('parametro', 'base_despacho_' + d.id).eq('empresa_id', empresaId).maybeSingle(),
       d.ruta_id ? supabase.from('rutas_precios').select('sku, precio_especial').eq('ruta_id', d.ruta_id).eq('empresa_id', empresaId) : Promise.resolve({ data: [] }),
       supabase.from('ventas_ruta').select('id, numero, nombre_cliente, cliente_id, total, forma_pago, fecha_pago, valor_domicilio, ventas_ruta_detalle(sku, cantidad, subtotal)').eq('despacho_id', d.id).eq('estado', 'activa').eq('empresa_id', empresaId),
-      d.ruta_id ? paginado(() => supabase.from('clientes').select('id, nombre, apto, edificio').eq('ruta_id', d.ruta_id).eq('estado', true).eq('empresa_id', empresaId).order('nombre')) : Promise.resolve({ data: [] }),
-      fiadosPendientesDeRuta({ rutaId: d.ruta_id, vendedorId: vendedor.id, empresaId, select: 'id, nombre_cliente, saldo' }).then(r => ({ ...r, data: r.data.sort((a, b) => (a.nombre_cliente || '').localeCompare(b.nombre_cliente || '')) })),
+      // Fiar y abonar: todos los clientes y créditos de la empresa (los de la ruta primero).
+      clientesDeEmpresa({ empresaId, rutaId: d.ruta_id }).then(data => ({ data })),
+      creditosPendientesEmpresa({ empresaId, rutaId: d.ruta_id, select: 'id, nombre_cliente, saldo' }),
       supabase.from('liquidaciones_borrador').select('datos, estado').eq('despacho_id', d.id).in('estado', ['en_curso', 'por_aprobar']).eq('empresa_id', empresaId).maybeSingle(),
     ])
     const pm = {}
@@ -564,12 +565,16 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
       </section>
 
       <Seccion nombre="Créditos que diste" total={totalFiados} onAgregar={() => setFiados(p => [...p, { nombre: '', valor: '', fecha_pago: '' }])}>
-        <datalist id="cerrar-clientes">{clientesRuta.map(c => <option key={c.id} value={c.nombre} />)}</datalist>
         {fiados.map((f, i) => (
           <div key={i} className="flex flex-col gap-1.5 py-1" style={{ borderTop: i ? `1px solid ${LINEA}` : 0 }}>
             <div className="flex gap-2 items-center">
               {f.ticket ? <b className="flex-1 min-w-0 text-[14px]">{f.nombre} <span className="text-[11.5px] font-bold px-1.5 py-0.5 rounded-full" style={{ background: SUAVE, color: GRIS }}>del ticket</span></b>
-                : <input list="cerrar-clientes" placeholder="Cliente" value={f.nombre} onChange={e => { const c = clientesRuta.find(x => x.nombre.toLowerCase() === e.target.value.trim().toLowerCase()); cambiar(setFiados, i, { nombre: e.target.value, cliente_id: c?.id || null }) }} className={input + ' flex-1 min-w-0'} style={{ borderColor: LINEA }} />}
+                : <div className="flex-1 min-w-0"><BuscarCliente clientes={clientesRuta} value={f.cliente_id || ''} placeholder="Cliente"
+                    detalle={c => [[c.edificio, c.apto].filter(Boolean).join(' '), c.barrio, otraRuta(c, despachoSel?.ruta_id) && `Lo cobra ${otraRuta(c, despachoSel?.ruta_id)}`].filter(Boolean).join(' · ')}
+                    onChange={(id, c) => cambiar(setFiados, i, { nombre: id ? c.nombre : '', cliente_id: id || null })}
+                    libre={f.cliente_id ? '' : f.nombre}
+                    onLibre={t => { const c = clientesRuta.find(x => x.ruta_id === despachoSel?.ruta_id && x.nombre.toLowerCase() === t.trim().toLowerCase()); cambiar(setFiados, i, { nombre: t, cliente_id: c?.id || null }) }}
+                    className={input} style={{ borderColor: LINEA }} /></div>}
               {f.ticket ? <b className="tabular-nums">{fmt(f.valor)}</b> : <InputDinero placeholder="Valor" value={f.valor} onChange={e => cambiar(setFiados, i, { valor: e.target.value })} className={input + ' w-28 font-bold text-right'} style={{ borderColor: LINEA }} />}
               {!f.ticket && <X onClick={() => quitar(setFiados, i)} />}
             </div>
@@ -583,7 +588,7 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
           <div key={i} className="flex flex-col gap-1.5 py-1" style={{ borderTop: i ? `1px solid ${LINEA}` : 0 }}>
             <div className="flex gap-2 items-center">
               <div className="flex-1 min-w-0">
-                <BuscarCliente clientes={fiadosPendientes.map(f => ({ id: f.id, nombre: f.nombre_cliente, detalle: `Debe ${fmt(f.saldo)}` }))}
+                <BuscarCliente clientes={fiadosPendientes.map(f => ({ id: f.id, nombre: f.nombre_cliente, detalle: [`Debe ${fmt(f.saldo)}`, otraRuta(f, despachoSel?.ruta_id)].filter(Boolean).join(' · ') }))}
                   value={p.cartera_fiados_id === '__otro__' ? '' : p.cartera_fiados_id}
                   onChange={id => actualizarPago(i, { cartera_fiados_id: id || '', nombre_manual: '' })}
                   libre={p.cartera_fiados_id === '__otro__' ? p.nombre_manual : ''} onLibre={t => actualizarPago(i, t ? { cartera_fiados_id: '__otro__', nombre_manual: t } : { cartera_fiados_id: '', nombre_manual: '' })}
