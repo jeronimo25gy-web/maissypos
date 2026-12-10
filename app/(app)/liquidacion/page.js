@@ -1,7 +1,7 @@
 'use client'
 import { useAtras } from '@/lib/atras'
 import { esDeVehiculo } from '@/lib/gastos'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { inicioDelRol } from '@/lib/navegacion'
 import { supabase } from '@/lib/supabase'
@@ -782,7 +782,16 @@ export default function Liquidacion() {
     cargarReaperturas(despachoSel.id)
   }
 
+  // Un solo guardado a la vez: el doble toque en Guardar entraba dos veces
+  // antes de que el botón alcanzara a bloquearse y la liquidación quedaba doble
+  // (productos, efectivo en caja, gastos y transferencias).
+  const guardandoRef = useRef(false)
   const guardarLiquidacion = async () => {
+    if (guardandoRef.current) return
+    guardandoRef.current = true
+    try { await guardarLiquidacionUnaVez() } finally { guardandoRef.current = false }
+  }
+  const guardarLiquidacionUnaVez = async () => {
     // Confirmada = solo lectura: para corregirla hay que reabrirla (queda registrado).
     {
       const { data: est } = await supabase.from('despachos_encab').select('estado').eq('id', despachoSel.id).eq('empresa_id', getEmpresaId()).maybeSingle()
