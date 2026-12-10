@@ -71,6 +71,10 @@ function cruzarConCuentas(lectura, cuentas) {
 }
 
 export async function POST(request) {
+  // Apagado por costo: solo responde si NEXT_PUBLIC_LECTOR_COMPROBANTES = 'si'.
+  if (process.env.NEXT_PUBLIC_LECTOR_COMPROBANTES !== 'si') {
+    return NextResponse.json({ error: 'El lector de comprobantes está desactivado. Ingrese el valor a mano.' }, { status: 503 })
+  }
   if (!process.env.ANTHROPIC_API_KEY) {
     return NextResponse.json({ error: 'Falta configurar la clave de IA (ANTHROPIC_API_KEY) en el servidor' }, { status: 503 })
   }

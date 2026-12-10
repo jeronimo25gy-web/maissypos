@@ -6,6 +6,7 @@ import BarraSuperior from '@/components/BarraSuperior'
 import { titulos, texto } from '@/app/fuentes'
 import Buscador from '@/components/Buscador'
 import TarjetaEmpresas from '@/components/TarjetaEmpresas'
+import Maissyto from '@/components/Maissyto'
 import EstadoCuenta from '@/components/EstadoCuenta'
 import { SidebarProvider } from '@/contexts/SidebarContext'
 import { registrarPantalla } from '@/lib/navegacion'
@@ -56,6 +57,7 @@ export default function AppLayout({ children }) {
         </div>
         <Buscador usuario={usuario} />
         <TarjetaEmpresas usuario={usuario} />
+        <Maissyto usuario={usuario} />
       </div>
     </SidebarProvider>
   )
