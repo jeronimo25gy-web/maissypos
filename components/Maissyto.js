@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { XMarkIcon, PaperAirplaneIcon } from '@heroicons/react/24/outline'
 import MaissytoLogo from '@/components/MaissytoLogo'
+import MaissytoBoton from '@/components/MaissytoBoton'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 
@@ -75,17 +76,7 @@ export default function Maissyto({ usuario }) {
 
   return (
     <>
-      {!abierto && (
-        <button
-          onClick={() => setAbierto(true)}
-          title="Pregunte a Maissyto"
-          className="fixed bottom-5 right-5 z-40 flex items-center gap-2 rounded-full pl-1.5 pr-4 py-1.5 text-white text-sm font-semibold"
-          style={{ background: C.rojo, boxShadow: '0 10px 30px rgba(28,27,25,.25)' }}
-        >
-          <span className="w-9 h-9 rounded-full bg-white flex items-center justify-center"><MaissytoLogo size={28} /></span>
-          Maissyto
-        </button>
-      )}
+      {!abierto && <MaissytoBoton onAbrir={() => setAbierto(true)} />}
 
       {abierto && (
         <div
