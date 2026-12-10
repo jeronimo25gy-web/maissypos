@@ -275,10 +275,12 @@ export default function Liquidacion() {
   // a mitad de jornada) -- se agrupan por vendedor_id+fecha para liquidarlos juntos.
   // El "ancla" del grupo (mas antiguo por created_at) es el despacho_id al que quedan
   // ligados liquidaciones/liquidaciones_detalle/etc, igual que si fuera uno solo.
-  const agruparPorVendedorYFecha = (rows) => {
+  // conLiquidacion: despachos ya liquidados con su propia liquidación (dos
+  // turnos del mismo vendedor el mismo día): cada uno va aparte, no se juntan.
+  const agruparPorVendedorYFecha = (rows, conLiquidacion = null) => {
     const grupos = {}
     rows.forEach(d => {
-      const key = `${d.vendedor_id}_${d.fecha}`
+      const key = conLiquidacion?.has(d.id) ? `${d.vendedor_id}_${d.fecha}_${d.id}` : `${d.vendedor_id}_${d.fecha}`
       if (!grupos[key]) {
         grupos[key] = { ...d, _grupoIds: [d.id], _rutasNombres: d.rutas?.nombre ? [d.rutas.nombre] : [], _todos: [d] }
       } else {
@@ -310,7 +312,6 @@ export default function Liquidacion() {
       .eq('estado', 'liquidado')
       .eq('empresa_id', getEmpresaId())
       .order('created_at', { ascending: false })
-    setDespachos([...agruparPorVendedorYFecha(pendientes || []), ...agruparPorVendedorYFecha(liquidados || [])])
     const idsPend = (pendientes || []).filter(d => d.estado === 'por_aprobar').map(d => d.id)
     const idsLiq = (liquidados || []).map(d => d.id)
     const [{ data: bs }, { data: ds }] = await Promise.all([
@@ -318,7 +319,16 @@ export default function Liquidacion() {
       idsLiq.length ? supabase.from('liquidaciones_detalle').select('despacho_id, efectivo, diferencia').in('despacho_id', idsLiq).eq('empresa_id', getEmpresaId()) : Promise.resolve({ data: [] }),
     ])
     setInfoBandeja({ borr: Object.fromEntries((bs || []).map(b => [b.despacho_id, b])), liq: Object.fromEntries((ds || []).map(x => [x.despacho_id, x])) })
-    return [...agruparPorVendedorYFecha(pendientes || []), ...agruparPorVendedorYFecha(liquidados || [])]
+    // Los liquidados que tienen su propia liquidación no se juntan entre sí; los
+    // que se liquidaron junto con otro (sin resumen propio) van con el más antiguo.
+    const propios = new Set((ds || []).map(x => x.despacho_id))
+    const liqOrden = [...(liquidados || [])].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''))
+    const anclaDe = {}
+    liqOrden.forEach(d => { const k = `${d.vendedor_id}_${d.fecha}`; if (propios.has(d.id) && !anclaDe[k]) anclaDe[k] = d.id })
+    const sueltos = new Set(liqOrden.filter(d => !propios.has(d.id) || anclaDe[`${d.vendedor_id}_${d.fecha}`] !== d.id).filter(d => propios.has(d.id)).map(d => d.id))
+    const lista = [...agruparPorVendedorYFecha(pendientes || []), ...agruparPorVendedorYFecha(liquidados || [], sueltos)]
+    setDespachos(lista)
+    return lista
   }
 
   const cargarReaperturas = async (id) => {
