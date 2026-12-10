@@ -109,7 +109,7 @@ export default function Maissyto({ usuario }) {
             {mensajes.length === 0 && (
               <div className="space-y-2">
                 <p className="text-sm" style={{ color: C.gris }}>
-                  Buenas, {usuario?.nombre?.split(' ')[0] || ''}. Pregunte por ventas, cartera, gastos, compras, caja, liquidaciones, alertas o conteos de inventario.
+                  Buenas, {usuario?.nombre?.split(' ')[0] || ''}. Pregunte por ventas, clientes, inventario, rotación de productos, cartera, gastos, compras, caja, liquidaciones o alertas.
                 </p>
                 {SUGERENCIAS.map((s) => (
                   <button key={s} onClick={() => enviar(s)} className="block w-full text-left text-sm rounded-xl px-3 py-2 hover:opacity-80" style={{ background: C.suave, color: C.tinta }}>
