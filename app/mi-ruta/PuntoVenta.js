@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import InputDinero from '@/components/InputDinero'
-import { subirSoporte, leerComprobante } from '@/lib/soportes'
+import { subirSoporte, leerComprobante, lectorComprobantes } from '@/lib/soportes'
 import { anotarEnCurso } from '@/lib/borrador-ruta'
 import CampoFecha from '@/components/CampoFecha'
 import BuscarCliente from '@/components/BuscarCliente'
@@ -66,11 +66,15 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
     setTrabajando(true); setError('')
     try {
       let comp = { key: nuevaKey(), valor: form.valor, referencia: 'Punto de venta', estado: 'por_verificar', fecha_limite: '', origen: 'manual', hora: new Date().toISOString() }
-      if (file) {
+      if (file && lectorComprobantes) {
         const [lectura, foto] = await Promise.all([leerComprobante(file), subirSoporte(file, 'transferencias').catch(() => null)])
         comp = { ...comp, ...lectura, foto, valor: lectura.valor }
+      } else if (file) {
+        // Sin lector: la foto queda solo como soporte y el valor es el anotado.
+        if (!(parseFloat(comp.valor) > 0)) throw new Error('Escriba el valor de la transferencia antes de agregar la foto.')
+        comp = { ...comp, foto: await subirSoporte(file, 'transferencias').catch(() => null) }
       }
-      if (!(parseFloat(comp.valor) > 0)) throw new Error('Escribe el valor o toma la foto del comprobante')
+      if (!(parseFloat(comp.valor) > 0)) throw new Error(lectorComprobantes ? 'Escribe el valor o toma la foto del comprobante' : 'Escriba el valor de la transferencia.')
       await anotar('comprobantes', comp)
       setHoja(null)
     } catch (e) { setError(e.message) }
@@ -131,15 +135,30 @@ export default function PuntoVenta({ vendedor, usuario, carro, onCerrar }) {
             <h3 className="font-extrabold text-[20px]" style={titulo}>{hoja === 'fiado' ? 'Fiado' : 'Transferencia recibida'}</h3>
             {hoja === 'transferencia' ? (
               <>
-                <label className="min-h-[56px] rounded-2xl font-bold text-[16px] flex items-center justify-center cursor-pointer text-white" style={{ background: ROJO, opacity: trabajando ? 0.6 : 1 }}>
-                  {trabajando ? 'Leyendo la foto…' : 'Tomar foto del comprobante'}
-                  <input type="file" accept="image/*" capture="environment" className="hidden" disabled={trabajando} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) guardarTransferencia(f) }} />
-                </label>
-                <p className="text-center text-[13px]" style={{ color: GRIS }}>o anota solo el valor</p>
-                <div className="flex gap-2">
-                  <InputDinero value={form.valor} onChange={e => setForm({ ...form, valor: e.target.value })} placeholder="$0" className={input + ' flex-1 font-bold text-center'} style={{ borderColor: LINEA }} />
-                  <button disabled={trabajando} onClick={() => guardarTransferencia(null)} className="px-5 rounded-xl font-bold disabled:opacity-50" style={{ background: SUAVE }}>Anotar</button>
-                </div>
+                {lectorComprobantes ? (
+                  <>
+                    <label className="min-h-[56px] rounded-2xl font-bold text-[16px] flex items-center justify-center cursor-pointer text-white" style={{ background: ROJO, opacity: trabajando ? 0.6 : 1 }}>
+                      {trabajando ? 'Leyendo la foto…' : 'Tomar foto del comprobante'}
+                      <input type="file" accept="image/*" capture="environment" className="hidden" disabled={trabajando} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) guardarTransferencia(f) }} />
+                    </label>
+                    <p className="text-center text-[13px]" style={{ color: GRIS }}>o anota solo el valor</p>
+                    <div className="flex gap-2">
+                      <InputDinero value={form.valor} onChange={e => setForm({ ...form, valor: e.target.value })} placeholder="$0" className={input + ' flex-1 font-bold text-center'} style={{ borderColor: LINEA }} />
+                      <button disabled={trabajando} onClick={() => guardarTransferencia(null)} className="px-5 rounded-xl font-bold disabled:opacity-50" style={{ background: SUAVE }}>Anotar</button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <InputDinero value={form.valor} onChange={e => setForm({ ...form, valor: e.target.value })} placeholder="Valor" className={input + ' font-bold text-center'} style={{ borderColor: LINEA }} />
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="min-h-[52px] rounded-xl font-bold flex items-center justify-center cursor-pointer" style={{ background: SUAVE, opacity: trabajando ? 0.6 : 1 }}>
+                        {trabajando ? 'Guardando…' : 'Anotar con foto'}
+                        <input type="file" accept="image/*" capture="environment" className="hidden" disabled={trabajando} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) guardarTransferencia(f) }} />
+                      </label>
+                      <button disabled={trabajando} onClick={() => guardarTransferencia(null)} className="min-h-[52px] rounded-xl font-bold text-white disabled:opacity-50" style={{ background: ROJO }}>Anotar</button>
+                    </div>
+                  </>
+                )}
               </>
             ) : (
               <>

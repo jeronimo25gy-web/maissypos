@@ -8,7 +8,7 @@ import { totalesComprobantes, sincronizarPagoTransferencia } from '@/components/
 import InputDinero from '@/components/InputDinero'
 import { ordenarPorDespacho } from '@/lib/orden-productos'
 import { cargarPromos, promoVigente, precioSinTicket, valorPorGrupo, ticketsPorSku } from '@/lib/promociones'
-import { subirSoporte, leerComprobante } from '@/lib/soportes'
+import { subirSoporte, leerComprobante, lectorComprobantes } from '@/lib/soportes'
 import CampoFecha from '@/components/CampoFecha'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '../../lib/paginar'
@@ -283,8 +283,14 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
     if (!file) return
     setLeyendo(true)
     try {
-      const [lectura, foto] = await Promise.all([leerComprobante(file), subirSoporte(file, 'transferencias').catch(() => null)])
-      setComprobantes(prev => [...prev, { key: nuevaKey(), ...lectura, foto, estado: 'por_verificar', fecha_limite: '' }])
+      if (lectorComprobantes) {
+        const [lectura, foto] = await Promise.all([leerComprobante(file), subirSoporte(file, 'transferencias').catch(() => null)])
+        setComprobantes(prev => [...prev, { key: nuevaKey(), ...lectura, foto, estado: 'por_verificar', fecha_limite: '' }])
+      } else {
+        // Sin lector: la foto queda como soporte y el valor se escribe a mano.
+        const foto = await subirSoporte(file, 'transferencias')
+        setComprobantes(prev => [...prev, { key: nuevaKey(), valor: '', referencia: '', foto, estado: 'por_verificar', fecha_limite: '', origen: 'manual' }])
+      }
     } catch (e) { alert(e.message) }
     setLeyendo(false)
   }
@@ -557,7 +563,7 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
         ))}
         <div className="grid grid-cols-2 gap-2">
           <label className="min-h-[42px] rounded-xl text-[14px] font-bold flex items-center justify-center cursor-pointer" style={{ background: SUAVE }}>
-            {leyendo ? 'Leyendo…' : 'Foto del comprobante'}
+            {leyendo ? (lectorComprobantes ? 'Leyendo…' : 'Subiendo…') : 'Foto del comprobante'}
             <input type="file" accept="image/*" className="hidden" disabled={leyendo} onChange={e => { fotoTransferencia(e.target.files?.[0]); e.target.value = '' }} />
           </label>
           <button type="button" onClick={() => setComprobantes(prev => [...prev, { key: nuevaKey(), valor: '', referencia: '', estado: 'por_verificar', fecha_limite: '', origen: 'manual' }])} className="min-h-[42px] rounded-xl text-[14px] font-bold" style={{ background: SUAVE }}>A mano</button>

@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import InputDinero from '@/components/InputDinero'
 import CampoFecha from '@/components/CampoFecha'
+import { lectorComprobantes } from '@/lib/soportes'
 
 // Transferencias de una liquidacion, comprobante por comprobante.
 // Politica: solo lo 'verificada' (un admin ya lo vio en el banco) cuenta como
@@ -210,10 +211,12 @@ export default function ComprobantesTransferencia({ comprobantes, setComprobante
       <div className="flex justify-between items-center gap-2 mb-3">
         <label className={titulo}>Transferencias</label>
         <div className="flex gap-2 shrink-0">
-          <button type="button" onClick={() => inputRef.current?.click()} disabled={leyendo > 0}
-            className="text-xs bg-secondary text-white px-3 py-1.5 rounded-lg font-bold disabled:opacity-50">
-            {leyendo > 0 ? `Leyendo ${leyendo}...` : 'Leer comprobantes'}
-          </button>
+          {lectorComprobantes && (
+            <button type="button" onClick={() => inputRef.current?.click()} disabled={leyendo > 0}
+              className="text-xs bg-secondary text-white px-3 py-1.5 rounded-lg font-bold disabled:opacity-50">
+              {leyendo > 0 ? `Leyendo ${leyendo}...` : 'Leer comprobantes'}
+            </button>
+          )}
           <button type="button" onClick={() => setRapido(rapido ? null : { texto: '', fecha_limite: '', estado: esAdmin ? 'verificada' : 'por_verificar' })} className={`text-xs px-3 py-1.5 rounded-lg font-bold ${oscuro ? 'bg-gray-700 text-gray-300' : 'bg-gray-100 text-gray-600'}`}>+ A mano</button>
         </div>
         <input ref={inputRef} type="file" accept="image/*" multiple className="hidden" onChange={e => leerFotos(e.target.files)} />
@@ -254,7 +257,7 @@ export default function ComprobantesTransferencia({ comprobantes, setComprobante
         </div>
       )}
 
-      {comprobantes.length === 0 && <p className={`text-xs ${sutil} mb-2`}>Sin transferencias. Toma foto de los comprobantes o agrégalos a mano.</p>}
+      {comprobantes.length === 0 && <p className={`text-xs ${sutil} mb-2`}>{lectorComprobantes ? 'Sin transferencias. Toma foto de los comprobantes o agrégalos a mano.' : 'Sin transferencias. Agréguelas a mano.'}</p>}
 
       {comprobantes.map(c => {
         const editable = comprobanteEditable(c, esAdmin)
