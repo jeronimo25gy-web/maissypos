@@ -581,6 +581,12 @@ export default function Liquidacion() {
         ...(vr || []).filter(v => v.forma_pago === 'transferencia').map(v => ({ key: 'venta-' + v.id, valor: String(v.total), referencia: `Ticket #${v.numero} ${v.nombre_cliente}`, banco: '', estado: 'por_verificar', fecha_limite: '', origen: 'manual' }))]
       if (tr.length) setComprobantes(tr)
     }
+    // Abonos que el vendedor registró en Mi ruta sin enviar el cierre: llegan
+    // igual a la liquidación, ligados a su crédito (antes solo llegaban si
+    // enviaba el cierre y el auxiliar los volvía a anotar a mano).
+    if (!b?.datos && !liqDet && enCurso.pagosFiados?.length) {
+      setPagosFiados(enCurso.pagosFiados.filter(p => parseFloat(p.valor) > 0).map(p => ({ nombre_manual: '', forma: 'efectivo', ...p })))
+    }
     setPestana('devolucion'); setAbiertas(new Set()); setVerRecibo(false)
     setPaso(2)
   }
