@@ -23,6 +23,7 @@ import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '@/lib/paginar'
 import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta, agruparCreditosPorCliente, grupoDelCredito } from '@/lib/cartera-ruta'
 import { invalidarPendientes } from '@/lib/pendientes'
+import CorreccionesPorRevisar from './CorreccionesPorRevisar'
 
 const UMBRAL_ALERTA_DIFERENCIA = 50000
 
@@ -170,16 +171,22 @@ export default function Liquidacion() {
     setUsuario(parsed)
     const desp = new URLSearchParams(window.location.search).get('despacho')
     if (desp) {
-      supabase.from('despachos_encab').select('fecha').eq('id', desp).eq('empresa_id', getEmpresaId()).maybeSingle().then(async ({ data }) => {
+      supabase.from('despachos_encab').select('fecha').eq('id', desp).eq('empresa_id', getEmpresaId()).maybeSingle().then(({ data }) => {
         if (!data) { cargarDespachos(obtenerFechaActual()); return }
-        setFechaLiquidados(data.fecha)
-        const lista = await cargarDespachos(data.fecha)
-        const d = (lista || []).find(x => x.id === desp || (x._grupoIds || []).includes(desp))
-        if (d) { setPaso(2); seleccionarDespacho(d) }
+        abrirDespachoPorId(desp, data.fecha)
       })
     } else cargarDespachos(obtenerFechaActual())
     cargarVendedores()
   }, [])
+
+  // Abre una liquidación por su despacho (enlace con ?despacho= o la lista de
+  // correcciones por revisar).
+  const abrirDespachoPorId = async (desp, fecha) => {
+    setFechaLiquidados(fecha)
+    const lista = await cargarDespachos(fecha)
+    const d = (lista || []).find(x => x.id === desp || (x._grupoIds || []).includes(desp))
+    if (d) { setPaso(2); seleccionarDespacho(d) }
+  }
 
   const cargarVendedores = async () => {
     const { data } = await supabase.from('vendedores').select('*').eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre')
@@ -1299,8 +1306,9 @@ export default function Liquidacion() {
       resultadosGuardar.forEach(r => { if (r.status === 'rejected') fallos.push(r.reason?.message || 'un paso del guardado') })
 
       // El aviso viejo de esta misma liquidación ya no aplica (se volvió a
-      // guardar): se quita para que no se acumulen avisos repetidos.
-      await supabase.from('alertas_admin').update({ leida: true }).eq('empresa_id', empresaId).eq('tipo', 'descuadre_caja').eq('referencia_id', despachoSel.id).eq('leida', false)
+      // guardar o se aprobó el cierre del vendedor): se quita para que no se
+      // acumulen avisos repetidos.
+      await supabase.from('alertas_admin').update({ leida: true }).eq('empresa_id', empresaId).in('tipo', ['descuadre_caja', 'liquidacion_por_aprobar']).eq('referencia_id', despachoSel.id).eq('leida', false)
       if (Math.abs(diferencia()) > UMBRAL_ALERTA_DIFERENCIA) {
         crearAlertaAdmin({
           empresaId,
@@ -1421,6 +1429,7 @@ export default function Liquidacion() {
           alFecha={(f) => { const dia = f || obtenerFechaActual(); setFechaLiquidados(dia); cargarDespachos(dia) }}
           actions={<button onClick={() => router.push('/historial')} className="px-3 min-h-[40px] rounded-xl text-[13.5px] font-bold" style={{ background: '#EFEDE6', color: '#1C1B19' }}>Historial</button>} />
         <div className="p-4 max-w-6xl mx-auto flex flex-col gap-4">
+          <CorreccionesPorRevisar usuario={usuario} abrir={abrirDespachoPorId} />
           <div className="grid gap-3 grid-cols-2 lg:grid-cols-3">
             <div className="bg-white rounded-[18px] p-3.5 flex flex-col gap-0.5 min-w-0">
               <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>Por aprobar</span>
