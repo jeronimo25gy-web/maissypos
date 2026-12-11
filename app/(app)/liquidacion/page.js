@@ -1429,7 +1429,6 @@ export default function Liquidacion() {
           alFecha={(f) => { const dia = f || obtenerFechaActual(); setFechaLiquidados(dia); cargarDespachos(dia) }}
           actions={<button onClick={() => router.push('/historial')} className="px-3 min-h-[40px] rounded-xl text-[13.5px] font-bold" style={{ background: '#EFEDE6', color: '#1C1B19' }}>Historial</button>} />
         <div className="p-4 max-w-6xl mx-auto flex flex-col gap-4">
-          <CorreccionesPorRevisar usuario={usuario} abrir={abrirDespachoPorId} />
           <div className="grid gap-3 grid-cols-2 lg:grid-cols-3">
             <div className="bg-white rounded-[18px] p-3.5 flex flex-col gap-0.5 min-w-0">
               <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>Por aprobar</span>
@@ -1445,6 +1444,7 @@ export default function Liquidacion() {
               <span className="font-extrabold text-[24px] tabular-nums leading-tight" style={{ ...titulo, color: diferencias < 0 ? C.rojo : C.tinta }}>{diferencias < 0 ? '−' : ''}{$(Math.abs(diferencias))}</span>
             </div>
           </div>
+          <CorreccionesPorRevisar usuario={usuario} abrir={abrirDespachoPorId} />
           <div className="grid gap-4 lg:grid-cols-3 items-start">
             {columna('Por aprobar', C.ambar, C.ambarF, porAprobar, 'Sin cierres por aprobar')}
             {columna('Sin liquidar', C.tinta, '#E9E4D6', sinLiquidar, 'Sin despachos abiertos')}

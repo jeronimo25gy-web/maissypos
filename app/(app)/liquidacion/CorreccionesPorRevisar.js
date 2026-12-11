@@ -1,28 +1,27 @@
 'use client'
 // Liquidaciones ya confirmadas que alguien reabrió y volvió a cerrar otro día:
 // Gerencia debe revisarlas. Son las que suman en la insignia de Liquidación
-// del menú ("liquidaciones corregidas sin revisar"), y antes solo se veían
-// entrando liquidación por liquidación.
+// del menú ("liquidaciones corregidas sin revisar"). Aquí se muestran como una
+// sola franja que se despliega en filas cortas, para no tapar la bandeja.
 
 import { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 
-const TINTA = '#1C1B19', GRIS = '#5A5750', AMBAR = '#8A5A00', AMBAR_F = '#FFF4CC', LINEA = '#E3E1D8'
+const TINTA = '#1C1B19', GRIS = '#5A5750', AMBAR = '#8A5A00', LINEA = '#E3E1D8'
 const pesos = (n) => (Number(n) < 0 ? '−' : '') + '$' + Math.abs(Math.round(Number(n) || 0)).toLocaleString('es-CO')
-const fechaCorta = (f) => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' }) : ''
-const cuando = (t) => t ? new Date(t).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : ''
+const fechaCorta = (f) => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }) : ''
 const nombreRuta = (d) => d?.rutas?.nombre ? d.rutas.nombre.replace(/^RUTA\s+/i, '') : d?.vendedores?.nombre || 'Ruta'
 
 export default function CorreccionesPorRevisar({ usuario, abrir }) {
   const [lista, setLista] = useState([])
-  const [verTodas, setVerTodas] = useState(false)
+  const [abierta, setAbierta] = useState(false)
 
   useEffect(() => {
     if (!usuario?.gerencia) return
     let vivo = true
     supabase.from('liquidaciones_reaperturas')
-      .select('id, despacho_id, motivo, abierta_por, abierta_at, cerrada_por, cerrada_at, antes, despues, despachos_encab(fecha, rutas(nombre), vendedores(nombre))')
+      .select('id, despacho_id, motivo, abierta_por, antes, despues, despachos_encab(fecha, rutas(nombre), vendedores(nombre))')
       .eq('empresa_id', getEmpresaId()).eq('estado', 'cerrada').is('revisada_at', null).eq('mismo_dia', false)
       .order('cerrada_at', { ascending: true })
       .then(({ data }) => { if (vivo) setLista(data || []) })
@@ -31,37 +30,44 @@ export default function CorreccionesPorRevisar({ usuario, abrir }) {
 
   if (!usuario?.gerencia || !lista.length) return null
   const propias = lista.filter(r => r.abierta_por === usuario.nombre).length
-  const visibles = verTodas ? lista : lista.slice(0, 5)
 
   return (
-    <section className="rounded-[18px] px-4 py-3.5 flex flex-col gap-2" style={{ background: AMBAR_F, color: TINTA }} aria-label="Correcciones por revisar">
-      <div className="flex flex-col gap-0.5">
-        <b className="text-[15.5px]">{lista.length === 1 ? '1 liquidación corregida por revisar' : `${lista.length} liquidaciones corregidas por revisar`}</b>
-        <span className="text-[13px] leading-snug" style={{ color: GRIS }}>
-          Fueron reabiertas y confirmadas de nuevo en otro día. Son las que se cuentan en Liquidación en el menú. Abra cada una para ver qué cambió y marcarla como revisada.
-          {propias > 0 && ` ${propias === 1 ? 'Una la reabrió' : `${propias} las reabrió`} usted, así que debe revisarlas otra persona de Gerencia.`}
+    <section className="bg-white rounded-[18px] min-w-0" style={{ color: TINTA }} aria-label="Correcciones por revisar">
+      <button type="button" onClick={() => setAbierta(!abierta)} aria-expanded={abierta}
+        className="w-full flex items-center justify-between gap-3 px-3.5 min-h-[48px] text-left">
+        <span className="min-w-0 text-[14px]">
+          <b>{lista.length === 1 ? '1 corrección por revisar' : `${lista.length} correcciones por revisar`}</b>
+          <span className="hidden sm:inline" style={{ color: GRIS }}> · liquidaciones reabiertas en otro día</span>
         </span>
-      </div>
-      {visibles.map(r => {
-        const d = r.despachos_encab || {}
-        const difA = r.antes?.diferencia, difD = r.despues?.diferencia
-        const cambioDif = difA != null && difD != null && Math.abs(Number(difA) - Number(difD)) >= 1
-        const esPropia = r.abierta_por === usuario.nombre
-        return (
-          <div key={r.id} className="flex items-start justify-between gap-3 pt-2" style={{ borderTop: `1px solid ${LINEA}` }}>
-            <span className="min-w-0 text-[13.5px] leading-snug">
-              <b className="block text-[14.5px]">{nombreRuta(d)} · {fechaCorta(d.fecha)}</b>
-              <span className="block" style={{ color: GRIS }}>{d.vendedores?.nombre ? `${d.vendedores.nombre} · ` : ''}Reabierta por {r.abierta_por || '—'} el {cuando(r.abierta_at)}</span>
-              <span className="block">Motivo: {r.motivo || '—'}</span>
-              {cambioDif && <span className="block" style={{ color: GRIS }}>Diferencia: {pesos(difA)} → <b>{pesos(difD)}</b></span>}
-              {esPropia && <span className="block text-[12.5px] font-bold" style={{ color: AMBAR }}>La revisa otra persona de Gerencia</span>}
+        <span className="shrink-0 text-[13px] font-bold" style={{ color: GRIS }}>{abierta ? 'Ocultar' : 'Ver'}</span>
+      </button>
+      {abierta && (
+        <div className="px-3.5 pb-2 flex flex-col">
+          {propias > 0 && (
+            <span className="text-[12.5px] pb-1.5" style={{ color: GRIS }}>
+              {propias === 1 ? 'La marcada con * la reabrió usted' : `Las ${propias} marcadas con * las reabrió usted`}: la revisa otra persona de Gerencia.
             </span>
-            <button type="button" onClick={() => abrir(r.despacho_id, d.fecha)} className="shrink-0 text-[13px] font-bold rounded-lg px-3 min-h-[34px] bg-white" style={{ color: TINTA }}>Ver cambios</button>
+          )}
+          <div className="max-h-[280px] overflow-y-auto flex flex-col">
+            {lista.map(r => {
+              const d = r.despachos_encab || {}
+              const difA = r.antes?.diferencia, difD = r.despues?.diferencia
+              const cambioDif = difA != null && difD != null && Math.abs(Number(difA) - Number(difD)) >= 1
+              return (
+                <button key={r.id} type="button" onClick={() => abrir(r.despacho_id, d.fecha)}
+                  className="flex items-center gap-3 py-2 text-left text-[13.5px] min-w-0" style={{ borderTop: `1px solid ${LINEA}` }}>
+                  <span className="shrink-0 w-[52px] tabular-nums" style={{ color: GRIS }}>{fechaCorta(d.fecha)}</span>
+                  <span className="min-w-0 flex-1 truncate">
+                    <b>{nombreRuta(d)}</b>
+                    <span style={{ color: GRIS }}> · {r.abierta_por || '—'}{r.abierta_por === usuario.nombre ? ' *' : ''} · {r.motivo || 'Sin motivo'}</span>
+                  </span>
+                  {cambioDif && <span className="shrink-0 hidden sm:inline tabular-nums text-[12.5px]" style={{ color: GRIS }}>{pesos(difA)} → {pesos(difD)}</span>}
+                  <span className="shrink-0 text-[15px] font-bold" style={{ color: AMBAR }} aria-hidden="true">›</span>
+                </button>
+              )
+            })}
           </div>
-        )
-      })}
-      {lista.length > 5 && (
-        <button type="button" onClick={() => setVerTodas(!verTodas)} className="self-start text-[13px] font-bold" style={{ color: GRIS }}>{verTodas ? 'Ver menos' : `Ver las ${lista.length}`}</button>
+        </div>
       )}
     </section>
   )
