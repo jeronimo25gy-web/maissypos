@@ -12,7 +12,7 @@ import { subirSoporte, leerComprobante, lectorComprobantes } from '@/lib/soporte
 import CampoFecha from '@/components/CampoFecha'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '../../lib/paginar'
-import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta } from '@/lib/cartera-ruta'
+import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta, agruparCreditosPorCliente, grupoDelCredito } from '@/lib/cartera-ruta'
 
 // Cerrar mi ruta: la autoliquidacion del vendedor dentro de Mi ruta (antes
 // era el kiosco). Misma logica y mismos datos que el kiosco: lo que se envia
@@ -136,7 +136,7 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
       supabase.from('ventas_ruta').select('id, numero, nombre_cliente, cliente_id, total, forma_pago, fecha_pago, valor_domicilio, ventas_ruta_detalle(sku, cantidad, subtotal)').eq('despacho_id', d.id).eq('estado', 'activa').eq('empresa_id', empresaId),
       // Fiar y abonar: todos los clientes y créditos de la empresa (los de la ruta primero).
       clientesDeEmpresa({ empresaId, rutaId: d.ruta_id }).then(data => ({ data })),
-      creditosPendientesEmpresa({ empresaId, rutaId: d.ruta_id, select: 'id, nombre_cliente, saldo' }),
+      creditosPendientesEmpresa({ empresaId, rutaId: d.ruta_id, select: 'id, nombre_cliente, cliente_id, saldo, fecha_fiado' }),
       supabase.from('liquidaciones_borrador').select('datos, estado').eq('despacho_id', d.id).in('estado', ['en_curso', 'por_aprobar']).eq('empresa_id', empresaId).maybeSingle(),
     ])
     const pm = {}
@@ -590,12 +590,12 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
       </Seccion>
 
       <Seccion nombre="Abonos que cobraste" total={totalPagos} signo="+" onAgregar={() => setPagosFiados(p => [...p, { cartera_fiados_id: '', nombre_manual: '', valor: '', forma: 'efectivo' }])}>
-        {pagosFiados.map((p, i) => (
+        {(() => { const grupos = agruparCreditosPorCliente(fiadosPendientes); return pagosFiados.map((p, i) => (
           <div key={i} className="flex flex-col gap-1.5 py-1" style={{ borderTop: i ? `1px solid ${LINEA}` : 0 }}>
             <div className="flex gap-2 items-center">
               <div className="flex-1 min-w-0">
-                <BuscarCliente clientes={fiadosPendientes.map(f => ({ id: f.id, nombre: f.nombre_cliente, detalle: [`Debe ${fmt(f.saldo)}`, otraRuta(f, despachoSel?.ruta_id)].filter(Boolean).join(' · ') }))}
-                  value={p.cartera_fiados_id === '__otro__' ? '' : p.cartera_fiados_id}
+                <BuscarCliente clientes={grupos.map(g => ({ id: g.ancla.id, nombre: g.ancla.nombre_cliente, detalle: [`Debe ${fmt(g.saldo)}`, g.conSaldo > 1 && `${g.conSaldo} créditos`, otraRuta(g.ancla, despachoSel?.ruta_id)].filter(Boolean).join(' · ') }))}
+                  value={p.cartera_fiados_id === '__otro__' ? '' : (grupoDelCredito(grupos, p.cartera_fiados_id)?.ancla.id || p.cartera_fiados_id)}
                   onChange={id => actualizarPago(i, { cartera_fiados_id: id || '', nombre_manual: '' })}
                   libre={p.cartera_fiados_id === '__otro__' ? p.nombre_manual : ''} onLibre={t => actualizarPago(i, t ? { cartera_fiados_id: '__otro__', nombre_manual: t } : { cartera_fiados_id: '', nombre_manual: '' })}
                   placeholder="¿Quién pagó?" className={input} style={{ borderColor: LINEA }} />
@@ -610,7 +610,7 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
               ))}
             </div>
           </div>
-        ))}
+        )) })()}
       </Seccion>
 
       <Seccion nombre="Gastos" total={totalGastos} onAgregar={() => setGastos(p => [...p, { categoria: '', concepto: '', valor: '' }])}>

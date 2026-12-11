@@ -21,7 +21,7 @@ import { descuentosDeTickets } from '@/lib/descuentos-ticket'
 import { cuentaEfectivoGeneral } from '@/lib/cuenta-pago'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '@/lib/paginar'
-import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta } from '@/lib/cartera-ruta'
+import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta, agruparCreditosPorCliente, grupoDelCredito } from '@/lib/cartera-ruta'
 import { invalidarPendientes } from '@/lib/pendientes'
 
 const UMBRAL_ALERTA_DIFERENCIA = 50000
@@ -91,6 +91,10 @@ export default function Liquidacion() {
     })
     return lista
   }
+  // Abonos a créditos: una sola opción por cliente con todo lo que debe. Se
+  // liga al crédito más viejo con saldo y, al guardar, lo que sobra paga los
+  // demás créditos del cliente del más viejo al más nuevo (ver pagosRepartidos).
+  const gruposCredito = () => agruparCreditosPorCliente(fiadosPendientes)
   // Se arma al pintar (usa $, que se define más abajo).
   const opcionesCredito = () => [
     ...clientesRuta.map(c => ({ ...c, id: 'c:' + c.id, nombre: opcionCliente(c), nombreCredito: opcionCliente(c), clienteId: c.id, detalle: (() => { const d = fiadosPendientes.filter(x => x.cliente_id === c.id).reduce((t, x) => t + Number(x.saldo || 0), 0); return [otraRuta(c, despachoSel?.ruta_id) && `Lo cobra ${otraRuta(c, despachoSel?.ruta_id)}`, c.barrio, d ? `Ya debe ${$(d)}` : ''].filter(Boolean).join(' · ') })() })),
@@ -858,18 +862,22 @@ export default function Liquidacion() {
     // Abonos repetidos o mayores que lo que debe el cliente: antes el saldo
     // quedaba en cero sin avisar y el abono de mas inflaba lo que se le
     // cobraba al vendedor (paso con Jhon D1 en la R2 del 10 de noviembre).
-    const abonadoPorCredito = {}
+    // Se compara contra todo lo que debe el cliente: el abono se reparte entre
+    // sus créditos al guardar.
+    const grupos = gruposCredito()
+    const abonadoPorCliente = new Map()
     pagosFiados.filter(p => parseFloat(p.valor) > 0 && p.cartera_fiados_id && p.cartera_fiados_id !== '__otro__').forEach(p => {
-      abonadoPorCredito[p.cartera_fiados_id] = abonadoPorCredito[p.cartera_fiados_id] || { veces: 0, total: 0 }
-      abonadoPorCredito[p.cartera_fiados_id].veces += 1
-      abonadoPorCredito[p.cartera_fiados_id].total += parseFloat(p.valor)
+      const g = grupoDelCredito(grupos, p.cartera_fiados_id)
+      if (!g) return
+      const a = abonadoPorCliente.get(g) || { veces: 0, total: 0, creditos: new Set() }
+      a.veces += 1; a.total += parseFloat(p.valor); a.creditos.add(p.cartera_fiados_id)
+      abonadoPorCliente.set(g, a)
     })
-    const avisosAbonos = Object.entries(abonadoPorCredito).map(([id, a]) => {
-      const credito = fiadosPendientes.find(f => f.id === id)
-      const debe = Number(credito?.saldo || 0) + (abonosPreviosPorCredito[id] || 0)
-      const nombre = credito?.nombre_cliente || 'Cliente'
-      if (a.total > debe + 0.5) return `${nombre}: abonos por ${$(a.total)} y el saldo del crédito es ${$(debe)}${a.veces > 1 ? ` (registrado ${a.veces} veces)` : ''}`
-      if (a.veces > 1) return `${nombre}: ${a.veces} abonos al mismo crédito por ${$(a.total)}`
+    const avisosAbonos = [...abonadoPorCliente.entries()].map(([g, a]) => {
+      const debe = g.creditos.reduce((t, f) => t + Number(f.saldo || 0) + (abonosPreviosPorCredito[f.id] || 0), 0)
+      const nombre = g.ancla?.nombre_cliente || 'Cliente'
+      if (a.total > debe + 0.5) return `${nombre}: abonos por ${$(a.total)} y debe en total ${$(debe)}${a.veces > 1 ? ` (registrado ${a.veces} veces)` : ''}`
+      if (a.veces > a.creditos.size) return `${nombre}: ${a.veces} abonos por ${$(a.total)}`
       return null
     }).filter(Boolean)
     if (avisosAbonos.length > 0 && !confirm('Revise los abonos a créditos:\n\n' + avisosAbonos.join('\n') + '\n\nSi un abono está repetido, elimínelo antes de guardar. ¿Desea guardar de todas formas?')) return
@@ -1763,12 +1771,12 @@ export default function Liquidacion() {
                 {ver.abonos && (
                   <section className={tarjeta + ' flex flex-col'}>
                     {cabSeccion('Abonos a créditos', totalPagosFiados(), '+', null, () => setPagosFiados(prev => [...prev, { cartera_fiados_id: '', nombre_manual: '', valor: '' }]))}
-                    {pagosFiados.map((p, i) => (
+                    {(() => { const grupos = gruposCredito(); return pagosFiados.map((p, i) => (
                       <div key={i} className="flex flex-col gap-2 py-2" style={{ borderTop: i ? `1px solid ${C.suave}` : 0 }}>
                         <div className={'grid gap-2 items-center grid-cols-[1fr_36px] sm:grid-cols-[minmax(0,1fr)_130px_36px]'}>
                           <div className="min-w-0 col-span-2 sm:col-span-1">
-                            <BuscarCliente clientes={fiadosPendientes.map(f => ({ id: f.id, nombre: f.nombre_cliente, detalle: [`Debe ${$(f.saldo)}`, f.fecha_fiado && 'crédito del ' + f.fecha_fiado.slice(8, 10) + '/' + f.fecha_fiado.slice(5, 7), otraRuta(f, despachoSel?.ruta_id)].filter(Boolean).join(' · ') }))}
-                              value={p.cartera_fiados_id === '__otro__' ? '' : p.cartera_fiados_id}
+                            <BuscarCliente clientes={grupos.map(g => ({ id: g.ancla.id, nombre: g.ancla.nombre_cliente, detalle: [`Debe ${$(g.saldo)}`, g.conSaldo > 1 ? `${g.conSaldo} créditos` : g.ancla.fecha_fiado && 'crédito del ' + g.ancla.fecha_fiado.slice(8, 10) + '/' + g.ancla.fecha_fiado.slice(5, 7), otraRuta(g.ancla, despachoSel?.ruta_id)].filter(Boolean).join(' · ') }))}
+                              value={p.cartera_fiados_id === '__otro__' ? '' : (grupoDelCredito(grupos, p.cartera_fiados_id)?.ancla.id || p.cartera_fiados_id)}
                               onChange={id => actualizarPago(i, { cartera_fiados_id: id || '', nombre_manual: '' })}
                               libre={p.cartera_fiados_id === '__otro__' ? p.nombre_manual : ''} onLibre={t => actualizarPago(i, t ? { cartera_fiados_id: '__otro__', nombre_manual: t } : { cartera_fiados_id: '', nombre_manual: '' })}
                               placeholder="Buscar el crédito que pagó" className={campo} style={{ borderColor: C.linea }} />
@@ -1796,7 +1804,7 @@ export default function Liquidacion() {
                           )
                         })()}
                       </div>
-                    ))}
+                    )) })()}
                   </section>
                 )}
 
