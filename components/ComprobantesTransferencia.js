@@ -9,10 +9,13 @@ import { lectorComprobantes } from '@/lib/soportes'
 // Transferencias de una liquidacion, comprobante por comprobante.
 // Politica: solo lo 'verificada' (un admin ya lo vio en el banco) cuenta como
 // plata entregada; lo 'por_verificar' queda como deuda del vendedor con fecha
-// limite acordada. 'recibida' / 'descontada' ya se resolvieron despues
-// (Cartera / Nomina) y no se tocan desde aqui.
+// limite acordada. 'recibida' / 'cargada' / 'descontada' ya se resolvieron
+// despues (Cartera / Nomina) y no se tocan desde aqui. 'cargada' tiene que
+// estar aqui: si no, al reabrir y guardar una liquidacion se volvia a insertar
+// y como el borrado solo quita las editables, quedaba repetida y se descontaba
+// dos veces en la nomina (ticket #1869, 11 dic).
 
-const ESTADOS_RESUELTOS = ['recibida', 'descontada', 'a_cartera', 'perdida']
+const ESTADOS_RESUELTOS = ['recibida', 'cargada', 'descontada', 'a_cartera', 'perdida']
 
 export const comprobanteDesdeFila = (f) => ({
   key: f.id, id: f.id, estadoOriginal: f.estado,
@@ -284,7 +287,7 @@ export default function ComprobantesTransferencia({ comprobantes, setComprobante
 
             {ESTADOS_RESUELTOS.includes(c.estadoOriginal) || c.legado ? (
               <p className={`text-xs font-bold mt-2 ${sutil}`}>
-                {c.legado ? 'Registrada antes como total (cuenta como entregada)' : c.estadoOriginal === 'recibida' ? 'Llegó después (confirmada en Cartera)' : c.estadoOriginal === 'a_cartera' ? 'No llegó: pasó a Cartera como crédito del cliente' : c.estadoOriginal === 'perdida' ? 'No llegó: pérdida de la empresa' : 'Descontada en nómina'}
+                {c.legado ? 'Registrada antes como total (cuenta como entregada)' : c.estadoOriginal === 'recibida' ? 'Llegó después (confirmada en Cartera)' : c.estadoOriginal === 'a_cartera' ? 'No llegó: pasó a Cartera como crédito del cliente' : c.estadoOriginal === 'perdida' ? 'No llegó: pérdida de la empresa' : c.estadoOriginal === 'cargada' ? 'No llegó: cargada al vendedor (se descuenta en la nómina)' : 'Descontada en nómina'}
               </p>
             ) : (
               <div className="mt-2">

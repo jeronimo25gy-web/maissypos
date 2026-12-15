@@ -56,15 +56,29 @@ export async function cargarAFavor(empleados, desdeSobrantes, hasta) {
   empleados.forEach(e => { if (e.vendedor_id) empleadoPorVendedor[e.vendedor_id] = e.id })
   const vacio = Promise.resolve({ data: [] })
   const [{ data: pendientes }, { data: sobrantes }, { data: decididos }] = await Promise.all([
-    paginado(() => supabase.from('nomina_a_favor').select('id, empleado_id, vendedor_id, fecha, valor, origen, concepto').eq('estado', 'pendiente').eq('empresa_id', empresaId)),
+    paginado(() => supabase.from('nomina_a_favor').select('id, empleado_id, vendedor_id, fecha, valor, origen, concepto, despacho_id').eq('estado', 'pendiente').eq('empresa_id', empresaId)),
     vendedorIds.length ? paginado(() => supabase.from('liquidaciones_detalle').select('despacho_id, vendedor_id, diferencia, fecha').in('vendedor_id', vendedorIds).gt('diferencia', 0).gte('fecha', desdeSobrantes).lte('fecha', hasta).eq('empresa_id', empresaId)) : vacio,
     paginado(() => supabase.from('nomina_a_favor').select('despacho_id').eq('origen', 'sobrante').gte('fecha', desdeSobrantes).eq('empresa_id', empresaId)),
   ])
+  // Sobrantes ya confirmados cuya liquidación se corrigió después (la reabrió
+  // alguien que no ve Nómina): se avisa en el renglón para revisarlo antes de pagar.
+  const despSobrantes = (pendientes || []).filter(x => x.origen === 'sobrante' && x.despacho_id).map(x => x.despacho_id)
+  const difActual = {}
+  if (despSobrantes.length) {
+    const { data: dets } = await supabase.from('liquidaciones_detalle').select('despacho_id, diferencia').in('despacho_id', despSobrantes).eq('empresa_id', empresaId)
+    ;(dets || []).forEach(d => { difActual[d.despacho_id] = Math.round(Number(d.diferencia) || 0) })
+  }
+  const plata = (n) => '$' + Math.round(Math.abs(n)).toLocaleString('es-CO')
   const porEmpleado = {}
   ;(pendientes || []).forEach(x => {
     const emp = x.empleado_id || empleadoPorVendedor[x.vendedor_id]
     if (!emp) return
-    ;(porEmpleado[emp] ||= []).push({ id: x.id, concepto: x.concepto || (x.origen === 'propina' ? 'Propina de cliente' : 'Sobrante de ruta'), fecha: x.fecha, valor: Number(x.valor) || 0 })
+    let concepto = x.concepto || (x.origen === 'propina' ? 'Propina de cliente' : 'Sobrante de ruta')
+    const dif = x.origen === 'sobrante' && x.despacho_id ? difActual[x.despacho_id] : undefined
+    if (dif !== undefined && Math.abs(dif - Number(x.valor)) >= 1) {
+      concepto += ` · OJO: la liquidación se corrigió y ahora ${dif === 0 ? 'cuadra exacto' : `da ${dif > 0 ? 'sobrante' : 'faltante'} de ${plata(dif)}`}; revíselo antes de pagar`
+    }
+    ;(porEmpleado[emp] ||= []).push({ id: x.id, concepto, fecha: x.fecha, valor: Number(x.valor) || 0 })
   })
   const ya = new Set((decididos || []).map(x => x.despacho_id))
   const sinDecidir = (sobrantes || []).filter(s => s.despacho_id && !ya.has(s.despacho_id) && Number(s.diferencia) >= 1)

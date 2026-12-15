@@ -24,6 +24,7 @@ import { paginado } from '@/lib/paginar'
 import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta, agruparCreditosPorCliente, grupoDelCredito } from '@/lib/cartera-ruta'
 import { invalidarPendientes } from '@/lib/pendientes'
 import CorreccionesPorRevisar from './CorreccionesPorRevisar'
+import { rangoQuincena, nombreQuincena } from '@/lib/nomina'
 
 const UMBRAL_ALERTA_DIFERENCIA = 50000
 
@@ -727,15 +728,19 @@ export default function Liquidacion() {
     return igual ? [`La de ${$(parseFloat(c.valor))} anotada aparte tiene el mismo valor que: ${(igual.referencia || '').split(' · ')[0]}.`] : []
   })
 
-  // Revertir el efecto de los pagos de fiados guardados en un intento anterior de esta misma liquidacion,
-  // antes de borrar y reinsertar (si no, al recorregir se restaria el pago dos veces del saldo del cliente).
-  // Compartida entre guardarLiquidacion (recorrige) y reabrirLiquidacion (deshace del todo).
-  const revertirPagosFiadosPrevios = async (despachoId, fecha, empresaId) => {
-    const { data: pagosPrevios } = await supabase
+  // Pagos de créditos guardados en un intento anterior de esta misma liquidación.
+  // Se leen antes de borrar y su efecto en Cartera se revierte solo si el borrado
+  // de liquidaciones_fiados quedó hecho: si no, al guardar otra vez se revertiría
+  // dos veces el mismo pago.
+  const leerPagosFiadosPrevios = async (despachoId, fecha, empresaId) => {
+    const { data, error } = await supabase
       .from('liquidaciones_fiados')
       .select('cartera_fiados_id, valor')
       .eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId)
       .eq('tipo', 'pago_fiado')
+    return { pagos: data || [], error }
+  }
+  const revertirPagosFiados = async (pagosPrevios, empresaId) => {
     // Un crédito puede tener varios pagos: se suman y se revierte una vez por crédito.
     const porCredito = {}
     ;(pagosPrevios || []).forEach(pp => { if (pp.cartera_fiados_id) porCredito[pp.cartera_fiados_id] = (porCredito[pp.cartera_fiados_id] || 0) + Number(pp.valor || 0) })
@@ -748,22 +753,54 @@ export default function Liquidacion() {
     }))
   }
 
-  const borrarLiquidacionPrevia = async (despachoId, fecha, empresaId, vendedorId) => {
-    // Obsequios y consumo propio también se borran: al rehacer la liquidación
-    // quedaban duplicados. Todo va al mismo tiempo.
-    await Promise.all([
-      supabase.from('liquidaciones').delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId),
-      supabase.from('liquidaciones_detalle').delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId),
-      supabase.from('liquidaciones_fiados').delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId),
-      supabase.from('liquidaciones_gastos').delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId),
-      supabase.from('inventario_mov').delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId).like('referencia', 'Compra pagada en ruta%'),
-      supabase.from('liquidaciones_descuentos').delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId),
-      supabase.from('obsequios').delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId),
-      supabase.from('consumos_empleado').delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId),
-      supabase.from('novedades').delete()
-        .eq('vendedor_id', vendedorId).eq('fecha', fecha).eq('empresa_id', empresaId)
-        .eq('de_liquidacion', true).eq('revisado', false).is('repuesto_at', null),
-    ])
+  // Borra lo que se guardó antes de esta liquidación para volver a guardarlo.
+  // Devuelve lo que no se pudo borrar (se reintenta una vez): si algo queda sin
+  // borrar, NO se vuelve a guardar encima, porque quedaría doble (préstamos en
+  // ruta, productos y consumo que van a la nómina, gastos, créditos...).
+  // Las compras pagadas en ruta no se borran: el inventario no admite borrar
+  // movimientos, así que al guardar solo se anota la diferencia.
+  // Los cambios (novedades) tampoco se pueden borrar en la base: al guardar solo
+  // se reporta lo que falte.
+  const borrarLiquidacionPrevia = async (despachoId, fecha, empresaId) => {
+    const delDia = (tabla) => () => supabase.from(tabla).delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId)
+    let pendientes = [
+      ['productos devueltos', delDia('liquidaciones')],
+      ['resumen de caja', delDia('liquidaciones_detalle')],
+      ['créditos y abonos', delDia('liquidaciones_fiados')],
+      ['gastos y préstamos en ruta', delDia('liquidaciones_gastos')],
+      ['descuentos', delDia('liquidaciones_descuentos')],
+      ['obsequios', delDia('obsequios')],
+      ['consumo propio', delDia('consumos_empleado')],
+    ]
+    for (let intento = 0; intento < 2 && pendientes.length > 0; intento++) {
+      const res = await Promise.all(pendientes.map(([, borrar]) => Promise.resolve(borrar()).then(r => r, e => ({ error: e }))))
+      pendientes = pendientes.filter((_, i) => res[i]?.error)
+    }
+    return pendientes.map(([nombre]) => nombre)
+  }
+
+  // ¿Ya se pagó la nómina de la quincena de esta ruta al vendedor? Los
+  // descuadres, préstamos en ruta y productos se leen por fecha: si la quincena
+  // ya está pagada, lo que se corrija no le llega a esa nómina.
+  const quincenaPagada = async () => {
+    if (!despachoSel?.vendedor_id || !despachoSel?.fecha) return null
+    const empresaId = getEmpresaId()
+    const { data: emp } = await supabase.from('empleados').select('id, nombre, inicio_q1, inicio_q2').eq('vendedor_id', despachoSel.vendedor_id).eq('empresa_id', empresaId).maybeSingle()
+    if (!emp) return null
+    const f = despachoSel.fecha
+    const mes = f.slice(0, 7)
+    const [y, m] = mes.split('-').map(Number)
+    const mesAnt = new Date(y, m - 2, 1).toLocaleDateString('en-CA').slice(0, 7)
+    const candidatas = [[mes, 1], [mes, 2], [mesAnt, 2]]
+    const q = candidatas.find(([mm, qq]) => { const r = rangoQuincena(mm, qq, emp); return f >= r.desde && f <= r.hasta })
+    if (!q) return null
+    const { data: pago } = await supabase.from('nomina_pagos').select('id, fecha_pago').eq('empresa_id', empresaId).eq('empleado_id', emp.id).eq('periodo', q[0]).eq('quincena', q[1]).limit(1)
+    return pago?.length ? { nombre: emp.nombre, texto: nombreQuincena(q[0], q[1], emp) } : null
+  }
+  const confirmarQuincenaPagada = async () => {
+    const pagada = await quincenaPagada()
+    if (!pagada) return true
+    return confirm(`La nómina de ${pagada.nombre} del ${pagada.texto} ya se pagó.\n\nSi corrige esta liquidación, los cambios en descuadre, préstamos en ruta y productos NO le llegan a esa nómina: hay que ajustarlos a mano en Nómina.\n\n¿Reabrirla de todas formas?`)
   }
 
   // Reabrir ya no borra nada: el despacho vuelve a pendientes con todo lo
@@ -773,6 +810,7 @@ export default function Liquidacion() {
   // Gerencia la reabre cuando sea, con motivo; los demás, con permiso de Gerencia.
   // Queda registrado quién, por qué y cómo estaba (reabrir_liquidacion).
   const reabrirLiquidacion = async (motivo = '') => {
+    if (!(await confirmarQuincenaPagada())) return
     setGuardando(true)
     const ids = grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id]
     const { error } = await supabase.rpc('reabrir_liquidacion', { p_ids: ids, p_motivo: motivo, p_usuario: usuario?.nombre || null })
@@ -787,6 +825,7 @@ export default function Liquidacion() {
 
 
   const solicitarReapertura = async (motivo) => {
+    if (!(await confirmarQuincenaPagada())) return
     setGuardando(true)
     const ids = grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id]
     const { error } = await supabase.rpc('solicitar_reapertura', { p_ids: ids, p_motivo: motivo, p_usuario: usuario?.nombre || null })
@@ -907,10 +946,23 @@ export default function Liquidacion() {
 
     // Lo que había antes de rehacerla, para que el inventario solo cambie en
     // lo que de verdad cambió la devolución (ver lib/inventario-helpers).
-    const { data: liqPrevia } = await supabase.from('liquidaciones').select('sku, devuelto, created_at')
+    const { data: liqPrevia, error: errLiqPrevia } = await supabase.from('liquidaciones').select('sku, devuelto, created_at')
       .eq('despacho_id', despachoSel.id).eq('fecha', fecha).eq('empresa_id', empresaId)
-    await revertirPagosFiadosPrevios(despachoSel.id, fecha, empresaId)
-    await borrarLiquidacionPrevia(despachoSel.id, fecha, empresaId, despachoSel.vendedor_id)
+    const { pagos: pagosPrevios, error: errPagosPrevios } = await leerPagosFiadosPrevios(despachoSel.id, fecha, empresaId)
+    if (errLiqPrevia || errPagosPrevios) {
+      setGuardando(false)
+      alert('No se pudo leer lo guardado antes de esta liquidación (revise la señal). No se cambió nada: guarde otra vez.')
+      return
+    }
+    // Primero se borra lo de antes; si algo no se pudo borrar, no se guarda
+    // encima (quedaría doble) y se avisa para guardar otra vez.
+    const sinBorrar = await borrarLiquidacionPrevia(despachoSel.id, fecha, empresaId)
+    if (!sinBorrar.includes('créditos y abonos')) await revertirPagosFiados(pagosPrevios, empresaId)
+    if (sinBorrar.length > 0) {
+      setGuardando(false)
+      alert(`No se pudo borrar lo guardado antes en: ${sinBorrar.join(', ')}. Para no dejar nada repetido no se guardó la liquidación: revise la señal y guarde otra vez.`)
+      return
+    }
 
     const registros = lineasMezcladas().map(l => ({
       empresa_id: empresaId,
@@ -1030,9 +1082,17 @@ export default function Liquidacion() {
           // Primero se guardan las nuevas y solo si quedaron se borran las de antes:
           // si se cae el internet a mitad (pasó con Yeimer el 9 nov), no se pierde
           // ninguna. Antes se borraba primero y las transferencias desaparecían.
-          const { data: comprobantesPrevios, error: errPrevios } = await supabase.from('transferencias_ruta').select('id')
-            .eq('despacho_id', despachoSel.id).eq('empresa_id', empresaId).in('estado', estadosEditables)
-          const nuevosComprobantes = comprobantes.filter(c => comprobanteEditable(c, esAdmin) && parseFloat(c.valor) > 0).map(c => ({
+          const { data: filasActuales, error: errPrevios } = await supabase.from('transferencias_ruta').select('id, estado, valor, referencia')
+            .eq('despacho_id', despachoSel.id).eq('empresa_id', empresaId)
+          const comprobantesPrevios = (filasActuales || []).filter(f => estadosEditables.includes(f.estado))
+          // Una transferencia que se abrió como editable pero que mientras tanto
+          // cambió de estado en Transferencias (llegó, se cargó al vendedor, pasó a
+          // Cartera...) ya no se borra, así que tampoco se vuelve a crear: quedaría
+          // doble. Se deja como quedó allá y se avisa.
+          const estadoActual = Object.fromEntries((filasActuales || []).map(f => [f.id, f.estado]))
+          const cambiaronAfuera = comprobantes.filter(c => c.id && comprobanteEditable(c, esAdmin) && estadoActual[c.id] && !estadosEditables.includes(estadoActual[c.id]))
+          if (cambiaronAfuera.length) fallos.push(`${cambiaronAfuera.map(c => `la transferencia de $${Math.round(parseFloat(c.valor) || 0).toLocaleString('es-CO')}${c.referencia ? ` (${c.referencia.split(' · ')[0]})` : ''}`).join(', ')} cambió de estado en Transferencias mientras se corregía la liquidación; se dejó como quedó allá`)
+          const nuevosComprobantes = comprobantes.filter(c => comprobanteEditable(c, esAdmin) && parseFloat(c.valor) > 0 && !cambiaronAfuera.includes(c)).map(c => ({
             empresa_id: empresaId, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id, ruta_id: despachoSel.ruta_id, fecha,
             valor: parseFloat(c.valor), referencia: c.referencia?.trim() || null, banco: c.banco || null,
             fecha_comprobante: c.fecha_comprobante || null, destino: c.destino || null, cuenta_maissy: c.cuenta_maissy ?? null,
@@ -1217,16 +1277,31 @@ export default function Liquidacion() {
             // Si el carro no cambió, conserva la ruta con la que se guardó (los carros pueden cambiar de ruta después).
             _orig: g.vehiculoOrig, _rutaOrig: g.rutaOrig,
           })).map(({ _orig, _rutaOrig, ...g }) => ({ ...g, ruta_id: !g.vehiculo_id ? null : g.vehiculo_id === _orig ? _rutaOrig : (vehiculos.find(v => v.id === g.vehiculo_id)?.ruta_id || null) }))
+          let errGastos = null
           if (gastosReg.length > 0) {
-            const { error: errGastos } = await supabase.from('liquidaciones_gastos').insert(gastosReg)
+            ;({ error: errGastos } = await supabase.from('liquidaciones_gastos').insert(gastosReg))
             if (errGastos) fallos.push('gastos de ruta')
-            const compras = gastosReg.filter(g => g.sku)
-            if (!errGastos && compras.length) {
-              const { error: errInv } = await supabase.from('inventario_mov').insert(compras.map(g => ({
-                empresa_id: empresaId, sku: g.sku, cantidad: g.cantidad, fecha, tipo_movimiento: 'entrada', despacho_id: despachoSel.id,
-                referencia: `Compra pagada en ruta · ${despachoSel.rutas?.nombre || ''}`.trim(),
-              })))
-              if (errInv) fallos.push('entrada al inventario de lo comprado en ruta')
+          }
+          // Compras pagadas en ruta: el inventario no deja borrar movimientos, así
+          // que al volver a guardar se anota solo la diferencia con lo que ya
+          // entró por esta liquidación (antes se sumaba otra vez la compra entera).
+          if (!errGastos) {
+            const { data: yaEntro, error: errYa } = await supabase.from('inventario_mov').select('sku, cantidad, tipo_movimiento')
+              .eq('despacho_id', despachoSel.id).eq('fecha', fecha).eq('empresa_id', empresaId).like('referencia', 'Compra pagada en ruta%')
+            if (errYa) {
+              if (gastosReg.some(g => g.sku)) fallos.push('entrada al inventario de lo comprado en ruta (no se pudo revisar lo anotado antes)')
+            } else {
+              const falta = {}
+              gastosReg.filter(g => g.sku).forEach(g => { falta[g.sku] = (falta[g.sku] || 0) + Number(g.cantidad || 0) })
+              ;(yaEntro || []).forEach(m => { falta[m.sku] = (falta[m.sku] || 0) - (m.tipo_movimiento === 'salida' ? -1 : 1) * Number(m.cantidad || 0) })
+              const movs = Object.entries(falta).filter(([, c]) => Math.abs(c) > 1e-9).map(([sku, c]) => ({
+                empresa_id: empresaId, sku, cantidad: Math.abs(c), fecha, tipo_movimiento: c > 0 ? 'entrada' : 'salida', despacho_id: despachoSel.id,
+                referencia: `Compra pagada en ruta · ${despachoSel.rutas?.nombre || ''}${c > 0 ? '' : ' (corrección)'}`.trim(),
+              }))
+              if (movs.length) {
+                const { error: errInv } = await supabase.from('inventario_mov').insert(movs)
+                if (errInv) fallos.push('entrada al inventario de lo comprado en ruta')
+              }
             }
           }
         },
@@ -1304,6 +1379,27 @@ export default function Liquidacion() {
         },
       ].map(f => f()))
       resultadosGuardar.forEach(r => { if (r.status === 'rejected') fallos.push(r.reason?.message || 'un paso del guardado') })
+
+      // Sobrante de esta ruta ya decidido en Nómina: si la liquidación se corrigió,
+      // se pone al día (o se quita si ya no hay sobrante). 11 dic: Camilo Maya
+      // quedó con $30 de sobrante por pagar en una ruta que pasó a faltante.
+      // Solo Administración ve esos registros; si no, Nómina avisa al pagar.
+      {
+        const dif = Math.round(diferencia())
+        const { data: sob } = await supabase.from('nomina_a_favor').select('id, valor, estado')
+          .eq('empresa_id', empresaId).eq('origen', 'sobrante').eq('despacho_id', despachoSel.id).maybeSingle()
+        if (sob && Math.abs(Number(sob.valor) - dif) >= 1) {
+          const plata = (n) => '$' + Math.round(Math.abs(n)).toLocaleString('es-CO')
+          if (sob.estado === 'pagado') {
+            fallos.push(`el sobrante de ${plata(sob.valor)} de esta ruta ya se pagó en la nómina y ahora la liquidación da ${dif >= 0 ? 'sobrante' : 'faltante'} de ${plata(dif)}: ajústelo a mano en Nómina`)
+          } else {
+            const { error: errSob } = dif >= 1
+              ? await supabase.from('nomina_a_favor').update({ valor: dif }).eq('id', sob.id).neq('estado', 'pagado')
+              : await supabase.from('nomina_a_favor').delete().eq('id', sob.id).neq('estado', 'pagado')
+            if (errSob) fallos.push('poner al día el sobrante que estaba en Nómina')
+          }
+        }
+      }
 
       // El aviso viejo de esta misma liquidación ya no aplica (se volvió a
       // guardar o se aprobó el cierre del vendedor): se quita para que no se
