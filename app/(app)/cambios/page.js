@@ -13,7 +13,8 @@ import CampoFecha from '@/components/CampoFecha'
 import { cargarCostos } from '@/lib/costos'
 import { cambiosCalidad, costoCambio } from '@/lib/finanzas'
 import BuscarCliente from '@/components/BuscarCliente'
-import { paginado } from '../../../lib/paginar'
+import { paginado, enTrozos } from '../../../lib/paginar'
+import CorregirCambio, { corregible } from './CorregirCambio'
 
 const TIPOS = [
   { id: 'mano_a_mano', nombre: 'Mano a mano', desc: 'Solo registro informativo — no afecta inventario ni proveedor' },
@@ -45,6 +46,8 @@ export default function Cambios() {
   const [vista, setVista] = useState('nuevo')
   const [historialItems, setHistorialItems] = useState([])
   const [cargandoHistorial, setCargandoHistorial] = useState(false)
+  const [correccionesCambio, setCorreccionesCambio] = useState({})
+  const [corrigiendo, setCorrigiendo] = useState(null)
   const [filtroTipo, setFiltroTipo] = useState('todos')
   const [filtroProveedor, setFiltroProveedor] = useState('todos')
   const [filtroDesde, setFiltroDesde] = useState('')
@@ -557,6 +560,14 @@ export default function Cambios() {
     const { data } = await supabase.from('novedades').select('*, vendedores(nombre), proveedores(nombre)')
       .eq('empresa_id', getEmpresaId()).gte('fecha', desde).lte('fecha', hasta).order('fecha', { ascending: false })
     setHistorialItems(data || [])
+    // Correcciones de Gerencia sobre estos cambios: motivo, quién y cuándo.
+    const ids = (data || []).map(n => n.id)
+    const corr = {}
+    for (const trozo of enTrozos(ids)) {
+      const { data: cs } = await supabase.from('correcciones').select('*').eq('empresa_id', getEmpresaId()).eq('tipo', 'cambio').in('referencia_id', trozo).order('created_at', { ascending: false })
+      ;(cs || []).forEach(c => { (corr[c.referencia_id] = corr[c.referencia_id] || []).push(c) })
+    }
+    setCorreccionesCambio(corr)
     setCargandoHistorial(false)
   }
 
@@ -925,7 +936,8 @@ export default function Cambios() {
               : historialFiltrado.length === 0 ? <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Sin cambios en ese rango.</p> : (
                 <div className={tarjeta + ' flex flex-col py-1.5'}>
                   {historialFiltrado.map((n, i) => (
-                    <div data-fila key={n.id} className="py-2.5 flex justify-between gap-3 text-[14px]" style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
+                    <div key={n.id} className="py-2.5 flex flex-col" style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
+                    <div data-fila className="flex justify-between gap-3 text-[14px]">
                       <span className="min-w-0">
                         <b>{getProducto(n.sku)?.nombre || n.sku}</b> · {n.cantidad} und
                         <span className="block text-[12.5px]" style={{ color: C.gris }}>
@@ -933,7 +945,21 @@ export default function Cambios() {
                         </span>
                         {n.pendiente_reponer && <span className="block text-[12.5px] font-bold" style={{ color: n.repuesto_at ? C.verde : C.ambar }}>{n.repuesto_at ? `Repuesto el ${new Date(n.repuesto_at).toLocaleDateString('es-CO')}${n.repuesto_por ? ` (${n.repuesto_por})` : ''}` : 'Pendiente por reponer'}</span>}
                       </span>
-                      {n.valor ? <b className="tabular-nums shrink-0">{$(n.valor)}</b> : null}
+                      <span className="shrink-0 flex flex-col items-end gap-1">
+                        {n.valor ? <b className="tabular-nums">{$(n.valor)}</b> : null}
+                        {usuario?.gerencia && corregible(n) && corrigiendo !== n.id && <button type="button" onClick={() => setCorrigiendo(n.id)} className="px-3 min-h-[32px] rounded-lg text-[12.5px] font-bold" style={{ background: C.suave, color: C.tinta }}>Corregir</button>}
+                      </span>
+                    </div>
+                    {(correccionesCambio[n.id] || []).map(c => (
+                      <span key={c.id} className="text-[12px] mt-1" style={{ color: C.gris }}>
+                        <b style={{ color: C.tinta }}>Corregido</b> {new Date(c.created_at).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · {c.usuario} · {c.motivo}: {c.antes?.resumen} → {c.despues?.resumen}
+                      </span>
+                    ))}
+                    {corrigiendo === n.id && (
+                      <CorregirCambio n={n} producto={getProducto(n.sku)} proveedores={proveedores} fabricante={esFabricante} costoUnidad={costoUnidad} valorSugerido={valorSugerido} usuario={usuario}
+                        onCerrar={() => setCorrigiendo(null)}
+                        onListo={() => { setCorrigiendo(null); cargarHistorial(filtroDesde, filtroHasta); cargarResumenMes(); cargarPorReponer(); recargarCostoMes() }} />
+                    )}
                     </div>
                   ))}
                 </div>
