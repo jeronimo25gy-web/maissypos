@@ -13,7 +13,9 @@ import { C, $, titulo, campo, campoEstilo, Campo, Boton, Pill } from '../gastos/
 //   valor = base mensual × días trabajados en el semestre / 360
 // La base es el salario más el auxilio de transporte, más el promedio mensual
 // de lo variable (comisiones y horas extra) pagado en el semestre. Días y base
-// se pueden corregir antes de pagar. No es gasto en Finanzas: ya se provisiona
+// se pueden corregir antes de pagar. Se puede pagar por abonos: cada abono es
+// una fila con lo que salió ese día y el saldo es el total menos lo abonado.
+// No es gasto en Finanzas: ya se provisiona
 // con cada nómina; aquí solo sale la plata de la cuenta.
 const fechaCorta = (f) => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' }) : ''
 const NOMBRE = { 1: 'Primer semestre', 2: 'Segundo semestre' }
@@ -21,7 +23,8 @@ const NOMBRE = { 1: 'Primer semestre', 2: 'Segundo semestre' }
 export default function Primas({ base, usuario }) {
   const hoy = obtenerFechaActual()
   const añoHoy = Number(hoy.slice(0, 4)), semHoy = Number(hoy.slice(5, 7)) <= 6 ? 1 : 2
-  const opciones = [[añoHoy, semHoy], semHoy === 2 ? [añoHoy, 1] : [añoHoy - 1, 2]]
+  // Semestre anterior, actual y siguiente (para adelantar prima).
+  const opciones = [semHoy === 2 ? [añoHoy, 1] : [añoHoy - 1, 2], [añoHoy, semHoy], semHoy === 1 ? [añoHoy, 2] : [añoHoy + 1, 1]]
   const [sel, setSel] = useState(`${añoHoy}-${semHoy}`)
   const [año, sem] = sel.split('-').map(Number)
   const { ini, fin } = semestrePrima(año, sem)
@@ -41,7 +44,7 @@ export default function Primas({ base, usuario }) {
   const cargar = useCallback(async () => {
     const id = getEmpresaId()
     const [{ data: ps }, { data: pagos }] = await Promise.all([
-      supabase.from('nomina_primas').select('*, cuentas(nombre)').eq('empresa_id', id).eq('anio', año).eq('semestre', sem).eq('anulado', false),
+      supabase.from('nomina_primas').select('*, cuentas(nombre)').eq('empresa_id', id).eq('anio', año).eq('semestre', sem).eq('anulado', false).order('fecha').order('created_at'),
       supabase.from('nomina_pagos').select('empleado_id, periodo, comision, horas_extra').eq('empresa_id', id).gte('periodo', ini.slice(0, 7)).lte('periodo', fin.slice(0, 7)),
     ])
     // Promedio mensual de lo variable: lo pagado en el semestre entre los meses con nómina.
@@ -57,18 +60,29 @@ export default function Primas({ base, usuario }) {
 
   if (!base || !pagadas) return <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Cargando…</p>
   const p = base.p
-  const yaPagada = Object.fromEntries(pagadas.map(x => [x.empleado_id, x]))
+  const abonosDe = {}
+  pagadas.forEach(x => { (abonosDe[x.empleado_id] = abonosDe[x.empleado_id] || []).push(x) })
   const filas = base.empleados.filter(e => e.activo && tienePrima(e, fin)).map(e => {
     const { sal, aux, varProm, desde, dias: diasCalc } = primaDe(e, p, variable[e.id], ini, fin)
+    const abonos = abonosDe[e.id] || []
+    const ultimo = abonos[abonos.length - 1]
+    // Con abonos ya hechos, la base y los días son los del último abono (así el saldo no cambia solo).
+    const diasDef = ultimo ? Number(ultimo.dias) : diasCalc
+    const baseDef = ultimo ? Number(ultimo.base_mensual) : sal + aux + varProm
     const a = ajustes[e.id] || {}
-    const dias = a.dias != null && a.dias !== '' ? Math.max(0, Math.min(180, parseInt(a.dias) || 0)) : diasCalc
-    const baseMes = a.base != null && a.base !== '' ? Number(a.base) || 0 : sal + aux + varProm
-    return { e, sal, aux, varProm, desde, dias, diasCalc, baseMes, valor: Math.round(baseMes * dias / 360), pagada: yaPagada[e.id], sinIngreso: !e.fecha_inicio }
+    const dias = a.dias != null && a.dias !== '' ? Math.max(0, Math.min(180, parseInt(a.dias) || 0)) : diasDef
+    const baseMes = a.base != null && a.base !== '' ? Number(a.base) || 0 : baseDef
+    const total = Math.round(baseMes * dias / 360)
+    const abonado = abonos.reduce((s, x) => s + Number(x.valor || 0), 0)
+    const saldo = Math.max(0, total - abonado)
+    const pagar = a.pagar != null && a.pagar !== '' ? Math.min(saldo, Number(a.pagar) || 0) : saldo
+    return { e, sal, aux, varProm, desde, dias, diasCalc, diasDef, baseDef, baseMes, total, abonos, abonado, saldo, pagar, pagada: abonos.length > 0 && saldo === 0, sinIngreso: !e.fecha_inicio }
   })
-  const porPagar = filas.filter(f => !f.pagada && f.valor > 0)
-  const escogidas = porPagar.filter(f => marcados[f.e.id] !== false)
-  const totalEscogido = escogidas.reduce((s, f) => s + f.valor, 0)
+  const porPagar = filas.filter(f => f.saldo > 0)
+  const escogidas = porPagar.filter(f => marcados[f.e.id] === true && f.pagar > 0)
+  const totalEscogido = escogidas.reduce((s, f) => s + f.pagar, 0)
   const totalPagado = pagadas.reduce((s, x) => s + Number(x.valor || 0), 0)
+  const conAbonos = new Set(pagadas.map(x => x.empleado_id)).size
   const setAjuste = (id, k, v) => { setAjustes({ ...ajustes, [id]: { ...(ajustes[id] || {}), [k]: v } }); setConfirmar(false) }
   const etiqueta = `${NOMBRE[sem].toLowerCase()} ${año}`
 
@@ -79,19 +93,19 @@ export default function Primas({ base, usuario }) {
     const id = getEmpresaId(), fallos = []
     for (const f of escogidas) {
       const { data: pr, error: e1 } = await supabase.from('nomina_primas').insert({
-        empresa_id: id, empleado_id: f.e.id, anio: año, semestre: sem, desde: f.desde, hasta: fin, dias: f.dias, base_mensual: f.baseMes, valor: f.valor,
+        empresa_id: id, empleado_id: f.e.id, anio: año, semestre: sem, desde: f.desde, hasta: fin, dias: f.dias, base_mensual: f.baseMes, valor: f.pagar,
         cuenta_id: cuentaId, fecha, registrado_por: usuario.nombre,
       }).select('id').single()
       if (e1) { fallos.push(`${f.e.nombre}: ${e1.message}`); continue }
       const { error: e2 } = await supabase.from('movimientos_tesoreria').insert({
-        empresa_id: id, cuenta_id: cuentaId, fecha, tipo: 'salida', monto: f.valor,
-        concepto: `Prima de servicios ${etiqueta} - ${f.e.nombre}`, referencia_tipo: 'nomina', referencia_id: pr.id,
+        empresa_id: id, cuenta_id: cuentaId, fecha, tipo: 'salida', monto: f.pagar,
+        concepto: `Prima de servicios ${etiqueta} - ${f.e.nombre}${f.pagar < f.saldo || f.abonos.length ? ' (abono)' : ''}`, referencia_tipo: 'nomina', referencia_id: pr.id,
       })
       if (e2) fallos.push(`${f.e.nombre}: la prima quedó registrada, pero no la salida de la cuenta (${e2.message})`)
     }
     setGuardando(false); setConfirmar(false)
     if (fallos.length) setError('Con novedad: ' + fallos.join(' · '))
-    else setAviso(`Prima pagada a ${escogidas.length} ${escogidas.length === 1 ? 'empleado' : 'empleados'}: ${$(totalEscogido)}.`)
+    else setAviso(`Prima pagada o abonada a ${escogidas.length} ${escogidas.length === 1 ? 'empleado' : 'empleados'}: ${$(totalEscogido)}.`)
     setAjustes({}); setMarcados({})
     cargar()
   }
@@ -118,42 +132,46 @@ export default function Primas({ base, usuario }) {
       </div>
 
       <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))' }}>
-        <Cifra rotulo="Por pagar" valor={$(porPagar.reduce((s, f) => s + f.valor, 0))} nota={`${porPagar.length} ${porPagar.length === 1 ? 'empleado' : 'empleados'}`} />
-        <Cifra rotulo="Ya pagada" valor={$(totalPagado)} nota={`${pagadas.length} ${pagadas.length === 1 ? 'empleado' : 'empleados'}`} />
+        <Cifra rotulo="Por pagar" valor={$(porPagar.reduce((s, f) => s + f.saldo, 0))} nota={`${porPagar.length} ${porPagar.length === 1 ? 'empleado' : 'empleados'}`} />
+        <Cifra rotulo="Ya pagada" valor={$(totalPagado)} nota={`${conAbonos} ${conAbonos === 1 ? 'empleado' : 'empleados'} · ${pagadas.length} ${pagadas.length === 1 ? 'pago' : 'pagos'}`} />
         <Cifra rotulo="Fecha límite" valor={fechaCorta(limite)} nota={limite < hoy && porPagar.length ? 'Vencida' : limite >= hoy ? `Faltan ${Math.round((new Date(limite + 'T12:00:00') - new Date(hoy + 'T12:00:00')) / 864e5)} días` : 'Al día'} rojo={limite < hoy && porPagar.length > 0} />
       </div>
 
       <div className="bg-white rounded-[18px] p-4 flex flex-col">
         {filas.length === 0 && <span className="text-[14px] py-2" style={{ color: C.gris }}>Ningún empleado con prestaciones en este semestre</span>}
         {filas.map((f, i) => {
-          const marcado = !f.pagada && marcados[f.e.id] !== false
+          const marcado = f.saldo > 0 && marcados[f.e.id] === true
           return (
             <div key={f.e.id} data-fila className="py-3 flex flex-col gap-2" style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
               <div className="flex justify-between items-start gap-3 flex-wrap">
                 <label className="flex items-start gap-3 min-w-0 cursor-pointer">
-                  {!f.pagada && <input type="checkbox" checked={marcado} onChange={e => { setMarcados({ ...marcados, [f.e.id]: e.target.checked }); setConfirmar(false) }} className="mt-1 w-5 h-5 shrink-0 accent-[#1C1B19]" aria-label={`Pagar a ${f.e.nombre}`} />}
+                  {f.saldo > 0 && <input type="checkbox" checked={marcado} onChange={e => { setMarcados({ ...marcados, [f.e.id]: e.target.checked }); setConfirmar(false) }} className="mt-1 w-5 h-5 shrink-0 accent-[#1C1B19]" aria-label={`Pagar a ${f.e.nombre}`} />}
                   <span className="min-w-0 leading-tight"><b className="text-[15px]">{f.e.nombre}</b>
                     <span className="block text-[12.5px]" style={{ color: C.gris }}>{f.e.cargo || 'Empleado'} · desde {fechaCorta(f.desde)}{f.sinIngreso ? ' (sin fecha de ingreso)' : ''}</span></span>
                 </label>
                 <span className="text-right">
-                  <b className="text-[20px] tabular-nums" style={titulo}>{$(f.pagada ? f.pagada.valor : f.valor)}</b>
-                  <span className="block">{f.pagada ? <Pill tono="verde">Pagada el {fechaCorta(f.pagada.fecha)}</Pill> : <Pill tono={limite < hoy ? 'rojo' : 'ambar'}>Por pagar</Pill>}</span>
+                  <b className="text-[20px] tabular-nums" style={titulo}>{$(f.total)}</b>
+                  <span className="block">{f.pagada ? <Pill tono="verde">Pagada</Pill> : f.abonado > 0 ? <Pill tono="ambar">Debe {$(f.saldo)}</Pill> : <Pill tono={limite < hoy ? 'rojo' : 'ambar'}>Por pagar</Pill>}</span>
                 </span>
               </div>
-              {f.pagada ? (
-                <div className="flex justify-between gap-2 flex-wrap text-[13px]" style={{ color: C.gris }}>
-                  <span>{f.pagada.dias} días · base {$(f.pagada.base_mensual)} · desde {f.pagada.cuentas?.nombre || 'cuenta'} · {f.pagada.registrado_por}</span>
-                  {usuario.gerencia && (anulando === f.pagada.id
-                    ? <span className="flex gap-2"><Boton tono="alerta" onClick={() => anular(f.pagada)} disabled={guardando}>Sí, anular</Boton><Boton onClick={() => setAnulando(null)}>Cancelar</Boton></span>
-                    : <button type="button" onClick={() => setAnulando(f.pagada.id)} className="text-[13px] font-bold underline underline-offset-4" style={{ color: C.tinta }}>Anular</button>)}
+              {f.abonos.map(x => (
+                <div key={x.id} className="flex justify-between gap-2 flex-wrap text-[13px]" style={{ color: C.gris }}>
+                  <span><b style={{ color: C.tinta }}>{$(x.valor)}</b> el {fechaCorta(x.fecha)} · desde {x.cuentas?.nombre || 'cuenta'} · {x.registrado_por}</span>
+                  {usuario.gerencia && (anulando === x.id
+                    ? <span className="flex gap-2"><Boton tono="alerta" onClick={() => anular(x)} disabled={guardando}>Sí, anular</Boton><Boton onClick={() => setAnulando(null)}>Cancelar</Boton></span>
+                    : <button type="button" onClick={() => setAnulando(x.id)} className="text-[13px] font-bold underline underline-offset-4" style={{ color: C.tinta }}>Anular</button>)}
                 </div>
-              ) : (
+              ))}
+              {f.saldo > 0 && (
                 <div className="grid gap-2 items-end" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))' }}>
-                  <Dato rotulo="Salario" valor={$(f.sal)} />
-                  <Dato rotulo="Auxilio de transporte" valor={f.aux ? $(f.aux) : '—'} />
-                  <Dato rotulo="Promedio variable" valor={f.varProm ? $(f.varProm) : '—'} />
-                  <Campo etiqueta="Base mensual"><InputDinero value={ajustes[f.e.id]?.base ?? String(f.sal + f.aux + f.varProm)} onChange={e => setAjuste(f.e.id, 'base', e.target.value)} className={campo} style={campoEstilo} /></Campo>
-                  <Campo etiqueta={`Días (de ${f.diasCalc})`}><input inputMode="numeric" value={ajustes[f.e.id]?.dias ?? String(f.diasCalc)} onChange={e => setAjuste(f.e.id, 'dias', e.target.value.replace(/\D/g, ''))} className={campo} style={campoEstilo} /></Campo>
+                  {!f.abonos.length && <>
+                    <Dato rotulo="Salario" valor={$(f.sal)} />
+                    <Dato rotulo="Auxilio de transporte" valor={f.aux ? $(f.aux) : '—'} />
+                    <Dato rotulo="Promedio variable" valor={f.varProm ? $(f.varProm) : '—'} />
+                  </>}
+                  <Campo etiqueta="Base mensual"><InputDinero value={ajustes[f.e.id]?.base ?? String(f.baseDef)} onChange={e => setAjuste(f.e.id, 'base', e.target.value)} className={campo} style={campoEstilo} /></Campo>
+                  <Campo etiqueta={`Días (de ${f.diasCalc})`}><input inputMode="numeric" value={ajustes[f.e.id]?.dias ?? String(f.diasDef)} onChange={e => setAjuste(f.e.id, 'dias', e.target.value.replace(/\D/g, ''))} className={campo} style={campoEstilo} /></Campo>
+                  <Campo etiqueta={f.abonado ? `Pagar ahora (debe ${$(f.saldo)})` : 'Pagar ahora'}><InputDinero value={ajustes[f.e.id]?.pagar ?? String(f.saldo)} onChange={e => setAjuste(f.e.id, 'pagar', e.target.value)} className={campo} style={campoEstilo} /></Campo>
                 </div>
               )}
             </div>
@@ -180,7 +198,7 @@ export default function Primas({ base, usuario }) {
             </div>
           ) : (
             <Boton tono="rojo" className="self-start min-h-[46px]" disabled={!escogidas.length} onClick={() => { if (!cuentaId) { setError('Escoja de qué cuenta sale la plata.'); return } setConfirmar(true) }}>
-              Pagar prima a {escogidas.length} {escogidas.length === 1 ? 'empleado' : 'empleados'} · {$(totalEscogido)}
+              {escogidas.length ? `Pagar a ${escogidas.length} ${escogidas.length === 1 ? 'empleado' : 'empleados'} · ${$(totalEscogido)}` : 'Marque a quién va a pagar'}
             </Boton>
           )}
         </div>
