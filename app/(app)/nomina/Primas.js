@@ -156,8 +156,8 @@ export default function Primas({ base, usuario }) {
               </div>
               {f.abonos.map(x => (
                 <div key={x.id} className="flex justify-between gap-2 flex-wrap text-[13px]" style={{ color: C.gris }}>
-                  <span><b style={{ color: C.tinta }}>{$(x.valor)}</b> el {fechaCorta(x.fecha)} · desde {x.cuentas?.nombre || 'cuenta'} · {x.registrado_por}</span>
-                  {usuario.gerencia && (anulando === x.id
+                  <span><b style={{ color: C.tinta }}>{$(x.valor)}</b> el {fechaCorta(x.fecha)} · {x.nomina_pago_id ? 'con la nómina' : 'desde'} {x.cuentas?.nombre || 'cuenta'} · {x.registrado_por}</span>
+                  {x.nomina_pago_id ? <span className="text-[12.5px]">Se anula anulando ese pago de nómina</span> : usuario.gerencia && (anulando === x.id
                     ? <span className="flex gap-2"><Boton tono="alerta" onClick={() => anular(x)} disabled={guardando}>Sí, anular</Boton><Boton onClick={() => setAnulando(null)}>Cancelar</Boton></span>
                     : <button type="button" onClick={() => setAnulando(x.id)} className="text-[13px] font-bold underline underline-offset-4" style={{ color: C.tinta }}>Anular</button>)}
                 </div>

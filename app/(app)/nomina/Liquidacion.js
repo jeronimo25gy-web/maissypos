@@ -6,7 +6,8 @@ import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { nombreQuincena, nombreMesQ, textoRango, esCalendario, obligaciones, NOMBRE_TIPO, tipoEmpleado, guardarParametrosParte, rangoQuincena } from '@/lib/nomina'
 import CampoFecha from '@/components/CampoFecha'
 import InputDinero from '@/components/InputDinero'
-import { cargarDescuentos, cargarComisionPorRuta, cargarPrestamos, liquidar, rangoTodos, cargarAFavor, cargarAplazados, claveDescuento, siguienteQuincena, nombreQCorto, agruparConceptos } from './datos'
+import { cargarDescuentos, cargarComisionPorRuta, cargarPrestamos, liquidar, rangoTodos, cargarAFavor, cargarAplazados, claveDescuento, siguienteQuincena, nombreQCorto, agruparConceptos, cargarPrimas, saldoPrima } from './datos'
+import AgregarEnNomina from './AgregarEnNomina'
 import { puedeAnular } from '@/lib/permisos'
 import { C, $, fechaCorta, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Segmento, Tabla, td, Aviso } from '../gastos/ui'
 
@@ -21,6 +22,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const { mes, q } = periodo
   const [d, setD] = useState(null)
   const [cuotas, setCuotas] = useState({})
+  const [primaValores, setPrimaValores] = useState({}) // empleado -> { 'año-sem': valor } prima incluida en la nómina
   const [cuentaId, setCuentaId] = useState('')
   // Fecha de pago: la nómina del 30 se registra muchas veces el 1 (1 dic: toda
   // la de noviembre quedó en diciembre). Por defecto, el fin de la quincena si ya pasó.
@@ -46,7 +48,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
     if (otraQuincena) setD(null)
     const empresaId = getEmpresaId()
     const { desde, hasta } = rangoTodos(activos, mes, q)
-    const [{ data: pagos }, { data: novedades }, { data: incapacidades }, prestamos, automaticos, comisionPorRuta, aFavor, aplazados] = await Promise.all([
+    const [{ data: pagos }, { data: novedades }, { data: incapacidades }, prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem] = await Promise.all([
       supabase.from('nomina_pagos').select('*').eq('empresa_id', empresaId).eq('periodo', mes),
       supabase.from('nomina_novedades').select('*').eq('empresa_id', empresaId).eq('periodo', mes),
       supabase.from('nomina_incapacidades').select('*').eq('empresa_id', empresaId).eq('anulada', false),
@@ -55,17 +57,26 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
       q === 2 ? cargarComisionPorRuta(mes) : Promise.resolve({}),
       cargarAFavor(activos, inicio && inicio < desde ? inicio : desde, hasta),
       cargarAplazados(mes, q),
+      cargarPrimas(mes),
     ])
     // Pagos de esta quincena; un pago mensual anterior cubre las dos.
     const pagado = {}
     ;(pagos || []).forEach(x => { if (x.quincena === q || x.quincena == null) pagado[x.empleado_id] = x })
-    if (otraQuincena) setCuotas({})
+    if (otraQuincena) { setCuotas({}); setPrimaValores({}) }
     cargadaPara.current = `${mes}-${q}`
-    setD({ pagado, novedades: novedades || [], incapacidades: incapacidades || [], prestamos, automaticos, comisionPorRuta, aFavor, aplazados })
+    setD({ pagado, novedades: novedades || [], incapacidades: incapacidades || [], prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem })
   }, [mes, q, empleados]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar() }, [cargar])
 
-  const ctx = d && { mes, q, p, novedades: d.novedades, incapacidades: d.incapacidades, automaticos: d.automaticos, comisionPorRuta: d.comisionPorRuta, vendedores, prestamos: d.prestamos, cuotasEditadas: cuotas, aFavor: d.aFavor.porEmpleado, aplazados: d.aplazados }
+  // Prima de cada empleado por semestre (el de la quincena y el anterior con saldo).
+  const primasDe = (e) => (d?.primasSem || []).map(sem => ({ key: `${sem.anio}-${sem.semestre}`, etiqueta: sem.etiqueta, sem, saldo: saldoPrima(e, p, sem) }))
+  const primasIncluidas = {}
+  if (d) activos.forEach(e => {
+    const lista = primasDe(e).filter(x => x.saldo && Number(primaValores[e.id]?.[x.key] || 0) > 0)
+      .map(x => ({ key: x.key, etiqueta: x.etiqueta, anio: x.sem.anio, semestre: x.sem.semestre, fin: x.sem.fin, desde: x.saldo.desde, dias: x.saldo.dias, base: x.saldo.base, valor: Math.min(x.saldo.saldo, Math.round(Number(primaValores[e.id][x.key]) || 0)) }))
+    if (lista.length) primasIncluidas[e.id] = lista
+  })
+  const ctx = d && { mes, q, p, novedades: d.novedades, incapacidades: d.incapacidades, automaticos: d.automaticos, comisionPorRuta: d.comisionPorRuta, vendedores, prestamos: d.prestamos, cuotasEditadas: cuotas, aFavor: d.aFavor.porEmpleado, aplazados: d.aplazados, primas: primasIncluidas }
   const filas = d ? activos.map(e => ({ e, l: liquidar(e, ctx), pago: d.pagado[e.id] })) : []
   const suma = (k) => filas.reduce((s, f) => s + (f.pago ? valorPagado(f.pago, k) : f.l[k]), 0)
   const pendientes = filas.filter(f => !f.pago && f.l.dias > 0)
@@ -97,6 +108,14 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
     }).select().single()
     if (error) { alert('No se pudo registrar el pago: ' + error.message); setPagando(null); return false }
     const fallos = []
+    // Prima pagada con la nómina: queda como abono en Primas, ligado a este pago.
+    for (const x of l.primas || []) {
+      const { error: epr } = await supabase.from('nomina_primas').insert({
+        empresa_id: empresaId, empleado_id: e.id, anio: x.anio, semestre: x.semestre, desde: x.desde, hasta: x.fin, dias: x.dias, base_mensual: x.base, valor: x.valor,
+        cuenta_id: cuentaId, fecha, registrado_por: usuario.nombre, nomina_pago_id: pago.id,
+      })
+      if (epr) fallos.push('abono de la prima')
+    }
     for (const x of prestamosAplicados) {
       const { error: ea } = await supabase.from('nomina_prestamos_abonos').insert({ empresa_id: empresaId, prestamo_id: x.prestamo_id, periodo: mes, fecha, valor: x.cuota, origen: 'nomina', nomina_pago_id: pago.id, registrado_por: usuario.nombre })
       if (ea) fallos.push('abono de préstamo')
@@ -128,7 +147,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
       const { error: ep } = await supabase.from('nomina_aplazados').update({ nomina_pago_id: pago.id }).in('id', aplazados)
       if (ep) fallos.push('descuentos que venían de otra quincena')
     }
-    const { error: em } = await supabase.from('movimientos_tesoreria').insert({ empresa_id: empresaId, cuenta_id: cuentaId, fecha, tipo: 'salida', monto: l.neto, concepto: `Nómina ${textoRango(l.desde, l.hasta)} - ${e.nombre}`, referencia_tipo: 'nomina', referencia_id: pago.id })
+    const { error: em } = await supabase.from('movimientos_tesoreria').insert({ empresa_id: empresaId, cuenta_id: cuentaId, fecha, tipo: 'salida', monto: l.neto, concepto: `Nómina ${textoRango(l.desde, l.hasta)}${l.prima ? ' y prima' : ''} - ${e.nombre}`, referencia_tipo: 'nomina', referencia_id: pago.id })
     if (em) fallos.push('salida de la cuenta')
     if (fallos.length) alert(`El pago de ${e.nombre} quedó registrado, pero falló: ${fallos.join(', ')}.`)
     setPagando(null)
@@ -283,6 +302,10 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
                           </tr>
                           {abierto === e.id && (
                             <tr><td colSpan={9} style={{ padding: 12, background: C.fondo, borderBottom: `1px solid ${C.linea}` }}>
+                              {!pago && usuario.rol === 'admin' && (
+                                <AgregarEnNomina e={e} mes={mes} q={q} p={p} usuario={usuario} desde={l.desde} hasta={l.hasta} incapacidades={d.incapacidades}
+                                  primas={primasDe(e)} primaValores={primaValores[e.id]} setPrimaValor={(k, v) => setPrimaValores(x => ({ ...x, [e.id]: { ...(x[e.id] || {}), [k]: v } }))} onCambio={cargar} />
+                              )}
                               <Detalle l={pago ? null : l} pago={pago} cuotas={cuotas} setCuotas={setCuotas} q={q} sig={sig} moviendo={moviendo}
                                 aplazar={usuario.rol === 'admin' && !pago ? (x) => aplazar(e, x) : null} devolver={usuario.rol === 'admin' && !pago ? devolver : null}
                                 anular={pago && puedeAnular(usuario) ? (motivo) => anularPago(e, pago, motivo) : null}

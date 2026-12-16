@@ -3,7 +3,7 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { conObsequiosRestados } from '@/lib/ventas-helpers'
-import { rangoQuincena, diasQuincena, conAuxilio, conSeguridad, calcularIncapacidad, diasPrevios, TIPOS_INCAPACIDAD } from '@/lib/nomina'
+import { rangoQuincena, diasQuincena, conAuxilio, conSeguridad, calcularIncapacidad, diasPrevios, TIPOS_INCAPACIDAD, semestrePrima, primaDe, tienePrima } from '@/lib/nomina'
 import { paginado } from '../../../lib/paginar'
 
 const rangoMes = (mes) => { const [y, m] = mes.split('-').map(Number); return { inicio: `${mes}-01`, fin: `${mes}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}` } }
@@ -158,7 +158,7 @@ export async function cargarAplazados(mes, q) {
 
 // Liquidación de un empleado en una quincena. Las comisiones y las cuotas de
 // préstamos van en la segunda quincena (fin de mes).
-export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta, vendedores, prestamos, cuotasEditadas, incapacidades = [], aFavor = {}, aplazados = [] }) {
+export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta, vendedores, prestamos, cuotasEditadas, incapacidades = [], aFavor = {}, aplazados = [], primas = {} }) {
   const dias = diasQuincena(e, mes, q)
   const salarioMes = Number(e.salario_base) || 0
   const { desde, hasta } = rangoQuincena(mes, q, e)
@@ -225,6 +225,10 @@ export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta
   const favor = aFavor[e.id] || []
   favor.forEach(x => devengos.push({ concepto: `${x.concepto} (${x.fecha})`, valor: x.valor, aFavorId: x.id }))
   const totalAFavor = favor.reduce((s, x) => s + x.valor, 0)
+  // Prima de servicios incluida en esta nómina: no es salario (sin salud ni pensión).
+  const primasAqui = (primas[e.id] || []).filter(x => x.valor > 0)
+  primasAqui.forEach(x => devengos.push({ concepto: `Prima de servicios · ${x.etiqueta}`, valor: x.valor, prima: x }))
+  const totalPrima = primasAqui.reduce((s, x) => s + x.valor, 0)
   const deducciones = conSeguridad(e) ? [
     { concepto: `Salud (${p.salud_empleado}%)`, valor: salud, aporte: true },
     { concepto: `Pensión (${p.pension_empleado}%)`, valor: pension, aporte: true },
@@ -237,7 +241,7 @@ export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta
   const totalDeducciones = deducciones.reduce((s, d) => s + d.valor, 0)
   return {
     desde, hasta, dias, diasIncapacidad, incapacidad, recobro, tramos, pasados, salario, auxilio, comision, horas: valorHoras, salud, pension, prestamos: prest, devengos, deducciones,
-    bonificaciones: bonos.reduce((s, n) => s + Number(n.valor), 0), aFavor: totalAFavor,
+    bonificaciones: bonos.reduce((s, n) => s + Number(n.valor), 0), aFavor: totalAFavor, prima: totalPrima, primas: primasAqui,
     otrosDescuentos: totalDeducciones - salud - pension,
     totalDevengado, totalDeducciones, neto: totalDevengado - totalDeducciones,
   }
@@ -270,4 +274,35 @@ export function agruparConceptos(lista = []) {
     porGrupo[nombre].items.push(x)
   })
   return out.map(g => g.items.length > 1 ? g : { grupo: null, valor: g.valor, items: g.items })
+}
+
+// Prima de servicios para pagar dentro de la nómina: el semestre de la quincena
+// y el anterior (si quedó saldo). Trae lo abonado y el promedio de lo variable.
+export async function cargarPrimas(mes) {
+  const empresaId = getEmpresaId()
+  const año = Number(mes.slice(0, 4)), sem = Number(mes.slice(5, 7)) <= 6 ? 1 : 2
+  const semestres = [sem === 1 ? [año - 1, 2] : [año, 1], [año, sem]]
+  return Promise.all(semestres.map(async ([a, s]) => {
+    const { ini, fin } = semestrePrima(a, s)
+    const [{ data: abonos }, { data: pagos }] = await Promise.all([
+      supabase.from('nomina_primas').select('empleado_id, valor, dias, base_mensual, fecha, created_at').eq('empresa_id', empresaId).eq('anio', a).eq('semestre', s).eq('anulado', false).order('fecha').order('created_at'),
+      supabase.from('nomina_pagos').select('empleado_id, periodo, comision, horas_extra').eq('empresa_id', empresaId).gte('periodo', ini.slice(0, 7)).lte('periodo', fin.slice(0, 7)),
+    ])
+    const variable = {}
+    ;(pagos || []).forEach(x => { const v = (variable[x.empleado_id] = variable[x.empleado_id] || { total: 0, meses: new Set() }); v.total += Number(x.comision || 0) + Number(x.horas_extra || 0); v.meses.add(x.periodo) })
+    return { anio: a, semestre: s, ini, fin, etiqueta: `${s === 1 ? 'primer' : 'segundo'} semestre ${a}`, abonos: abonos || [], variable }
+  }))
+}
+// Total, abonado y saldo de la prima de un empleado en un semestre (como en Primas).
+export function saldoPrima(e, p, sem) {
+  if (!tienePrima(e, sem.fin)) return null
+  const v = sem.variable[e.id]
+  const calc = primaDe(e, p, v?.meses.size ? v.total / v.meses.size : 0, sem.ini, sem.fin)
+  const abonos = sem.abonos.filter(x => x.empleado_id === e.id)
+  const ultimo = abonos[abonos.length - 1]
+  const dias = ultimo ? Number(ultimo.dias) : calc.dias
+  const base = ultimo ? Number(ultimo.base_mensual) : calc.baseMes
+  const total = Math.round(base * dias / 360)
+  const abonado = abonos.reduce((s, x) => s + Number(x.valor || 0), 0)
+  return { total, abonado, saldo: Math.max(0, total - abonado), dias, base, desde: calc.desde }
 }
