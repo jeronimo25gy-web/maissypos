@@ -15,6 +15,7 @@ import { cuentaMostrador } from '@/lib/cuenta-pago'
 import RegistrarVenta from './RegistrarVenta'
 import { cargarPromos } from '@/lib/promociones'
 import { paginado } from '../../../lib/paginar'
+import CampoMes from '@/components/CampoMes'
 
 const mesActual = () => obtenerFechaActual().slice(0, 7)
 
@@ -250,7 +251,7 @@ export default function Ventas() {
           <div>
             <div className="bg-white rounded-xl p-4 shadow-sm mb-4">
               <label className="text-xs font-bold text-gray-600 block mb-1">Mes</label>
-              <input type="month" value={mesHistorial} onChange={e => cambiarMesHistorial(e.target.value)}
+              <CampoMes value={mesHistorial} onChange={e => cambiarMesHistorial(e.target.value)}
                 className="w-full border-2 border-gray-200 rounded-xl px-3 py-2 text-sm text-gray-800 focus:border-brand focus:outline-none" />
             </div>
 

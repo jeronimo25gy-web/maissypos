@@ -12,6 +12,7 @@ import CampoFecha from '@/components/CampoFecha'
 import { C, $, titulo, campo, campoEstilo, Campo, Boton } from '../gastos/ui'
 import { NuevaCategoria } from '../gastos/Categorias'
 import PorPagar from './PorPagar'
+import CampoMes from '@/components/CampoMes'
 
 // Hoja del día de una cuenta, como la lleva la auxiliar en su Excel: saldo
 // anterior, lo que entró, lo que salió, cuánto debería haber y el conteo.
@@ -357,7 +358,7 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
         )}
         {tipo === 'seguridad' && (
           <Campo etiqueta="Mes que cubre">
-            <input type="month" value={f.periodo} max={fecha.slice(0, 7)} onChange={set('periodo')} className={campo} style={campoEstilo} />
+            <CampoMes value={f.periodo} max={fecha.slice(0, 7)} onChange={set('periodo')} className={campo} style={campoEstilo} />
           </Campo>
         )}
         {tipo === 'proveedor' && (

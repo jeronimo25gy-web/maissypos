@@ -15,6 +15,7 @@ import { C, $, fechaCorta, pct, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo
 import CampoFecha from '@/components/CampoFecha'
 import { ClasificarCategoria, EditorCategorias, NuevaCategoria } from './Categorias'
 import { paginado } from '../../../lib/paginar'
+import CampoMes from '@/components/CampoMes'
 
 // Gastos de la empresa activa: registro con soporte, gastos programados,
 // categorías clasificadas para Costos y Finanzas, comparación con el mes
@@ -158,12 +159,12 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
     <div style={{ background: embebido ? undefined : C.fondo, color: C.tinta }} className={embebido ? '' : 'min-h-screen'}>
       {!embebido && <PageHeader buscar="Gastos" title="Gastos" subtitle={empresa?.nombre}
         actions={<span className="flex gap-2 flex-wrap items-center">
-          <input type="month" value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} aria-label="Mes" className="h-10 rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo} />
+          <CampoMes value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} aria-label="Mes" className="h-10 rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo} />
           <Exportar armar={armarReporte} />
         </span>} />}
       <div className={embebido ? 'flex flex-col gap-4' : 'p-4 max-w-6xl mx-auto flex flex-col gap-4'}>
         {embebido && <span className="flex gap-2 flex-wrap items-center justify-end">
-          <input type="month" value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} aria-label="Mes" className="h-10 rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo} />
+          <CampoMes value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} aria-label="Mes" className="h-10 rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo} />
           <Exportar armar={armarReporte} />
         </span>}
         <Kpis>

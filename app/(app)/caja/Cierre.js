@@ -6,6 +6,7 @@ import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { paginado } from '@/lib/paginar'
 import { C, $, titulo, campoEstilo, Boton, Pill } from '../gastos/ui'
+import CampoMes from '@/components/CampoMes'
 
 // Cierre de mes: lo que falta para cerrar y el candado. Con el mes cerrado la
 // base no deja registrar, cambiar ni borrar plata con fecha de ese mes.
@@ -72,7 +73,7 @@ export default function Cierre({ usuario, onIrACuenta }) {
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap gap-2 items-center justify-between">
         <h2 className="text-[21px] leading-[26px] font-extrabold m-0 first-letter:uppercase" style={titulo}>Cierre de {nombre(mes)}</h2>
-        <input type="month" value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} aria-label="Mes" className="h-10 rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo} />
+        <CampoMes value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} aria-label="Mes" className="h-10 rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo} />
       </div>
       {!d ? <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Cargando…</p> : (
         <>

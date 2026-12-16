@@ -14,6 +14,7 @@ import EntreEmpresas from './EntreEmpresas'
 import Arqueo, { cargarArqueos, arqueoAlDia } from './Arqueo'
 import { cargarEmpresa, cargarResultado, cargarCaja, cargarFlujo, cargarMetas, moverPlata, guardarMeta, mesAnterior } from '@/lib/finanzas'
 import CampoFecha from '@/components/CampoFecha'
+import CampoMes from '@/components/CampoMes'
 
 // Finanzas: cuatro preguntas. ¿Cuánto ganamos? (resultado del mes con el
 // costo de lo vendido), ¿dónde está la plata? (caja y bancos), ¿cómo va a estar
@@ -148,7 +149,7 @@ export default function Finanzas() {
             ))}
           </div>
           <label className="flex items-center gap-2 text-sm font-bold">Mes
-            <input type="month" value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} className="h-10 rounded-xl border-2 px-2 bg-white" style={{ borderColor: C.linea }} />
+            <CampoMes value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} className="h-10 rounded-xl border-2 px-2 bg-white" style={{ borderColor: C.linea }} />
           </label>
         </div>
 

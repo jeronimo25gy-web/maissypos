@@ -8,6 +8,7 @@ import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { cargarContextoPreciosRuta, precioEfectivo } from '@/lib/precios-ruta-helpers'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell, ResponsiveContainer } from 'recharts'
 import { paginado } from '../../../lib/paginar'
+import CampoMes from '@/components/CampoMes'
 
 const fmt = (v) => `$${Math.round(v || 0).toLocaleString('es-CO')}`
 const mesActual = () => obtenerFechaActual().slice(0, 7)
@@ -181,7 +182,7 @@ export default function ElMes() {
     <div>
       <div className="max-w-2xl">
         <div className="mb-4">
-          <input type="month" value={mes} onChange={e => setMes(e.target.value)}
+          <CampoMes value={mes} onChange={e => setMes(e.target.value)}
             className="border-2 border-gray-200 rounded-xl px-3 py-2 text-sm text-gray-800 focus:border-brand focus:outline-none" />
         </div>
 

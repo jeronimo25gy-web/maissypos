@@ -5,6 +5,7 @@ import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { cargarResultado, cargarEmpresa, rango, mesAnterior } from '@/lib/finanzas'
 import { C, titulo } from './Paneles'
+import CampoMes from '@/components/CampoMes'
 
 // El mes de una distribuidora: desglose de costos (variables y fijos) y punto
 // de equilibrio. Variables: lo que crece con cada venta (mercancía, cambios,
@@ -39,7 +40,7 @@ export default function EquilibrioDistri() {
     return () => { vivo = false }
   }, [mes])
 
-  const selector = <input type="month" value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} aria-label="Mes" className="h-10 rounded-xl px-3 text-sm font-bold bg-white" style={{ border: `2px solid ${C.linea}` }} />
+  const selector = <CampoMes value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} aria-label="Mes" className="h-10 rounded-xl px-3 text-sm font-bold bg-white" style={{ border: `2px solid ${C.linea}` }} />
   if (error) return <div className="rounded-2xl px-4 py-3 text-sm font-bold" style={{ background: C.rojoF, color: C.rojo }}>No se pudo cargar: {error}</div>
   if (!d) return <div className="flex flex-col gap-3"><div className="flex justify-end">{selector}</div><p className="text-center py-16" style={{ color: C.gris }}>Cargando…</p></div>
 
