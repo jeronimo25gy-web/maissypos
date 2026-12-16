@@ -5,6 +5,7 @@ import { getEmpresaId } from '@/lib/empresa'
 import { generarYCompartirPDF } from '@/lib/compartir'
 import { nombreQuincena, nombreMesQ, textoRango, NOMBRE_TIPO, tipoEmpleado } from '@/lib/nomina'
 import { C, $, fechaCorta, Tarjeta, H2, Nota, Boton, campoEstilo } from '../gastos/ui'
+import { agruparConceptos } from './datos'
 
 // Comprobantes de pago de nómina: lista por quincena y la hoja de cada
 // empleado (PDF para WhatsApp o impresión).
@@ -38,6 +39,7 @@ export default function Comprobantes({ base, periodo }) {
   const [rutas, setRutas] = useState({})
   const [abierto, setAbierto] = useState(null)
   const [compartiendo, setCompartiendo] = useState(false)
+  const [detallado, setDetallado] = useState(false) // colilla con cada concepto o agrupada
 
   const cargar = useCallback(async () => {
     const id = getEmpresaId()
@@ -71,10 +73,11 @@ export default function Comprobantes({ base, periodo }) {
           <Boton onClick={() => setAbierto(null)}>Volver</Boton>
           <Boton tono="rojo" onClick={compartir} disabled={compartiendo}>{compartiendo ? 'Generando PDF…' : 'Compartir PDF'}</Boton>
           <Boton onClick={() => window.print()}>Imprimir</Boton>
+          <Boton onClick={() => setDetallado(v => !v)}>{detallado ? 'Agrupar conceptos' : 'Ver detalle'}</Boton>
         </div>
         <style>{`@media print { body * { visibility: hidden } #comprobante-nomina, #comprobante-nomina * { visibility: visible } #comprobante-nomina { position: absolute; left: 0; top: 0; width: 100% !important; min-width: 0 !important; box-shadow: none !important; border-radius: 0 !important } @page { size: letter; margin: 12mm } }`}</style>
         <div className="overflow-x-auto">
-          <Hoja pago={abierto} e={e} empresa={empresa} cuenta={cuentas[abierto.cuenta_id]} ruta={rutas[e.vendedor_id]} />
+          <Hoja detallado={detallado} pago={abierto} e={e} empresa={empresa} cuenta={cuentas[abierto.cuenta_id]} ruta={rutas[e.vendedor_id]} />
         </div>
       </div>
     )
@@ -117,7 +120,7 @@ const T = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3
 const fuenteTitulo = 'var(--font-titulo), Georgia, serif'
 const rotulo = { fontSize: 11.5, fontWeight: 800, letterSpacing: '.06em', textTransform: 'uppercase', color: T.gris }
 
-function Hoja({ pago, e, empresa, cuenta, ruta }) {
+function Hoja({ pago, e, empresa, cuenta, ruta, detallado }) {
   const d = desglosePago(pago)
   const totalDev = d.total_devengado ?? d.totalDevengado ?? 0
   const totalDed = d.total_deducciones ?? d.totalDeducciones ?? 0
@@ -136,7 +139,10 @@ function Hoja({ pago, e, empresa, cuenta, ruta }) {
   const Columna = ({ titulo: t, lista, signo, total, rotuloTotal }) => (
     <div style={{ minWidth: 0 }}>
       <div style={{ ...rotulo, fontSize: 12, display: 'flex', justifyContent: 'space-between', paddingBottom: 6, borderBottom: `1.5px solid ${T.tinta}` }}><span>{t}</span><span>Valor</span></div>
-      {lista.map((x, i) => <Fila key={i} c={x.concepto} v={x.valor} signo={signo} />)}
+      {detallado ? lista.map((x, i) => <Fila key={i} c={x.concepto} v={x.valor} signo={signo} />)
+        : agruparConceptos(lista).map((g, i) => g.grupo
+          ? <Fila key={i} c={`${g.grupo} · ${g.items.length} ${g.items.length === 1 ? 'registro' : 'registros'}`} v={g.valor} signo={signo} />
+          : <Fila key={i} c={g.items[0].concepto} v={g.valor} signo={signo} />)}
       <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 9, fontWeight: 800 }}><span>{rotuloTotal}</span><span style={{ fontVariantNumeric: 'tabular-nums' }}>{signo}{$(total)}</span></div>
     </div>
   )

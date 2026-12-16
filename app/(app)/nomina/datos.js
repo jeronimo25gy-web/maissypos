@@ -248,3 +248,26 @@ export function rangoTodos(empleados, mes, q) {
   const rs = (empleados.length ? empleados : [{}]).map(e => rangoQuincena(mes, q, e))
   return { desde: rs.map(r => r.desde).sort()[0], hasta: rs.map(r => r.hasta).sort().pop() }
 }
+
+// Agrupa conceptos repetidos de la nómina (descuadres, préstamos, productos,
+// transferencias, propinas…) en una línea con el total; el detalle se abre aparte.
+// Devuelve [{ grupo, valor, items }]; un grupo con un solo concepto queda tal cual.
+const GRUPOS_NOMINA = [
+  [/^Descuadre/i, 'Descuadres de liquidación'],
+  [/^(Préstamo|Cuota préstamo|Anticipo)/i, 'Préstamos y anticipos'],
+  [/^(Productos|Consumo propio)/i, 'Productos y consumos'],
+  [/^Transferencia no recibida/i, 'Transferencias no recibidas'],
+  [/^(Faltante|Cargo|Crédito vencido)/i, 'Cargos al empleado'],
+  [/^(Propina|Sobrante)/i, 'Propinas y sobrantes'],
+]
+export function agruparConceptos(lista = []) {
+  const out = [], porGrupo = {}
+  lista.forEach(x => {
+    const nombre = (GRUPOS_NOMINA.find(([re]) => re.test(String(x.concepto || ''))) || [])[1] || (x.cargoId ? 'Cargos al empleado' : null)
+    if (!nombre) { out.push({ grupo: null, valor: Number(x.valor) || 0, items: [x] }); return }
+    if (!porGrupo[nombre]) { porGrupo[nombre] = { grupo: nombre, valor: 0, items: [] }; out.push(porGrupo[nombre]) }
+    porGrupo[nombre].valor += Number(x.valor) || 0
+    porGrupo[nombre].items.push(x)
+  })
+  return out.map(g => g.items.length > 1 ? g : { grupo: null, valor: g.valor, items: g.items })
+}

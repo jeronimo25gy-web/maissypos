@@ -6,7 +6,7 @@ import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { nombreQuincena, nombreMesQ, textoRango, esCalendario, obligaciones, NOMBRE_TIPO, tipoEmpleado, guardarParametrosParte, rangoQuincena } from '@/lib/nomina'
 import CampoFecha from '@/components/CampoFecha'
 import InputDinero from '@/components/InputDinero'
-import { cargarDescuentos, cargarComisionPorRuta, cargarPrestamos, liquidar, rangoTodos, cargarAFavor, cargarAplazados, claveDescuento, siguienteQuincena, nombreQCorto } from './datos'
+import { cargarDescuentos, cargarComisionPorRuta, cargarPrestamos, liquidar, rangoTodos, cargarAFavor, cargarAplazados, claveDescuento, siguienteQuincena, nombreQCorto, agruparConceptos } from './datos'
 import { puedeAnular } from '@/lib/permisos'
 import { C, $, fechaCorta, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Segmento, Tabla, td, Aviso } from '../gastos/ui'
 
@@ -356,19 +356,33 @@ function Detalle({ l, pago, cuotas, setCuotas, q, sig, moviendo, aplazar, devolv
   const devengos = det.devengos || [], deducciones = det.deducciones || []
   const [motivo, setMotivo] = useState(null)
   const [anulando, setAnulando] = useState(false)
+  const [abiertos, setAbiertos] = useState({}) // grupo de conceptos desplegado
+  const Linea = ({ x, signo, mover, sangria }) => (
+    <div className={`flex justify-between gap-3 text-sm ${sangria ? 'pl-3' : ''}`} style={sangria ? { color: C.gris, borderLeft: `2px solid ${C.linea}` } : undefined}>
+      <span className="min-w-0">{x.concepto}
+        {mover && (x.original || x.aplazadoId) && (
+          <button type="button" onClick={() => mover([x])} disabled={!!moviendo} className="block text-[12.5px] font-bold underline disabled:opacity-50" style={{ color: C.gris }}>Pasar a la {nombreQCorto(sig.mes, sig.q)}</button>
+        )}
+      </span>
+      <b className="tabular-nums shrink-0">{signo}{$(x.valor)}</b>
+    </div>
+  )
   const Col = ({ titulo: t, lista, signo, total, mover }) => (
     <div className="flex flex-col gap-1 min-w-0">
       <span className="text-[12px] font-extrabold uppercase tracking-wider" style={{ color: C.gris }}>{t}</span>
-      {lista.map((x, i) => (
-        <div key={i} className="flex justify-between gap-3 text-sm">
-          <span className="min-w-0">{x.concepto}
-            {mover && (x.original || x.aplazadoId) && (
-              <button type="button" onClick={() => mover([x])} disabled={!!moviendo} className="block text-[12.5px] font-bold underline disabled:opacity-50" style={{ color: C.gris }}>Pasar a la {nombreQCorto(sig.mes, sig.q)}</button>
-            )}
-          </span>
-          <b className="tabular-nums shrink-0">{signo}{$(x.valor)}</b>
-        </div>
-      ))}
+      {agruparConceptos(lista).map((g, i) => {
+        if (!g.grupo) return <Linea key={i} x={g.items[0]} signo={signo} mover={mover} />
+        const k = t + g.grupo, abierto = !!abiertos[k]
+        return (
+          <div key={i} className="flex flex-col gap-1">
+            <button type="button" onClick={() => setAbiertos(a => ({ ...a, [k]: !abierto }))} aria-expanded={abierto} className="flex justify-between gap-3 text-sm text-left">
+              <span className="min-w-0">{g.grupo} <span style={{ color: C.gris }}>· {g.items.length} · {abierto ? 'ocultar' : 'ver detalle'}</span></span>
+              <b className="tabular-nums shrink-0">{signo}{$(g.valor)}</b>
+            </button>
+            {abierto && g.items.map((x, j) => <Linea key={j} x={x} signo={signo} mover={mover} sangria />)}
+          </div>
+        )
+      })}
       <div className="flex justify-between gap-3 text-sm pt-1" style={{ borderTop: `1.5px solid ${C.tinta}` }}><b>Total</b><b className="tabular-nums">{signo}{$(total)}</b></div>
       {mover && lista.filter(x => x.original || x.aplazadoId).length > 1 && (
         <div className="flex justify-end pt-1"><Boton onClick={() => mover(lista.filter(x => x.original || x.aplazadoId))} disabled={!!moviendo}>Pasar todos a la {nombreQCorto(sig.mes, sig.q)}</Boton></div>
