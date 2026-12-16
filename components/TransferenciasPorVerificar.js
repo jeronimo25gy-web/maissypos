@@ -40,6 +40,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
   const hace30 = new Date(Date.now() - 30 * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })
   const [filtroH, setFiltroH] = useState({ desde: hace30, hasta: hoy, texto: '', clase: 'todas' })
   const [cargandoH, setCargandoH] = useState(false)
+  const [verH, setVerH] = useState(100) // se muestran de a 100
   const traerHistorial = async (empresaId, desde, hasta) => {
     const { data } = await paginado(() => supabase.from('transferencias_ruta').select('*, vendedores(nombre), rutas(nombre)')
       .eq('empresa_id', empresaId).in('estado', ['recibida', 'verificada', 'descontada', 'a_cartera', 'perdida'])
@@ -634,7 +635,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
             <p className="bg-white rounded-xl p-6 text-center text-sm text-gray-500 shadow-sm">{cargandoH ? 'Cargando…' : 'No hay transferencias con ese filtro'}</p>
           ) : (
           <div className="bg-white rounded-xl shadow-sm divide-y divide-gray-100">
-            {historialVisible.map(t => (
+            {historialVisible.slice(0, verH).map(t => (
               <div key={t.id} className="p-3 text-sm">
               <div className="flex justify-between items-center gap-3">
                 <div className="min-w-0">
@@ -665,6 +666,7 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
             ))}
           </div>
           )}
+          {historialVisible.length > verH && <button type="button" onClick={() => setVerH(n => n + 100)} className="w-full mt-2 bg-gray-100 hover:bg-gray-200 text-gray-800 text-sm font-bold py-2.5 rounded-xl">Ver más ({historialVisible.length - verH} restantes)</button>}
       </section>
     </div>
   )
