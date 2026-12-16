@@ -76,7 +76,10 @@ export default function Primas({ base, usuario }) {
     const abonado = abonos.reduce((s, x) => s + Number(x.valor || 0), 0)
     const saldo = Math.max(0, total - abonado)
     const pagar = a.pagar != null && a.pagar !== '' ? Math.min(saldo, Number(a.pagar) || 0) : saldo
-    return { e, sal, aux, varProm, desde, dias, diasCalc, diasDef, baseDef, baseMes, total, abonos, abonado, saldo, pagar, pagada: abonos.length > 0 && saldo === 0, sinIngreso: !e.fecha_inicio }
+    // Los campos se muestran según el saldo sin ajustes: si dependieran de lo que se
+    // está escribiendo, al borrar la base el total queda en 0 y los campos desaparecen.
+    const editable = Math.round(baseDef * diasDef / 360) - abonado > 0 || ajustes[e.id] != null
+    return { e, sal, aux, varProm, desde, dias, diasCalc, diasDef, baseDef, baseMes, total, abonos, abonado, saldo, pagar, editable, pagada: abonos.length > 0 && saldo === 0 && !editable, sinIngreso: !e.fecha_inicio }
   })
   const porPagar = filas.filter(f => f.saldo > 0)
   const escogidas = porPagar.filter(f => marcados[f.e.id] === true && f.pagar > 0)
@@ -145,7 +148,7 @@ export default function Primas({ base, usuario }) {
             <div key={f.e.id} data-fila className="py-3 flex flex-col gap-2" style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
               <div className="flex justify-between items-start gap-3 flex-wrap">
                 <label className="flex items-start gap-3 min-w-0 cursor-pointer">
-                  {f.saldo > 0 && <input type="checkbox" checked={marcado} onChange={e => { setMarcados({ ...marcados, [f.e.id]: e.target.checked }); setConfirmar(false) }} className="mt-1 w-5 h-5 shrink-0 accent-[#1C1B19]" aria-label={`Pagar a ${f.e.nombre}`} />}
+                  {f.editable && <input type="checkbox" checked={marcado} onChange={e => { setMarcados({ ...marcados, [f.e.id]: e.target.checked }); setConfirmar(false) }} className="mt-1 w-5 h-5 shrink-0 accent-[#1C1B19]" aria-label={`Pagar a ${f.e.nombre}`} />}
                   <span className="min-w-0 leading-tight"><b className="text-[15px]">{f.e.nombre}</b>
                     <span className="block text-[12.5px]" style={{ color: C.gris }}>{f.e.cargo || 'Empleado'} · desde {fechaCorta(f.desde)}{f.sinIngreso ? ' (sin fecha de ingreso)' : ''}</span></span>
                 </label>
@@ -162,7 +165,7 @@ export default function Primas({ base, usuario }) {
                     : <button type="button" onClick={() => setAnulando(x.id)} className="text-[13px] font-bold underline underline-offset-4" style={{ color: C.tinta }}>Anular</button>)}
                 </div>
               ))}
-              {f.saldo > 0 && (
+              {f.editable && (
                 <div className="grid gap-2 items-end" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))' }}>
                   {!f.abonos.length && <>
                     <Dato rotulo="Salario" valor={$(f.sal)} />
