@@ -6,7 +6,9 @@ import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import ConciliacionBanco from '@/components/ConciliacionBanco'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '../lib/paginar'
+import CampoFecha from '@/components/CampoFecha'
 
+const CLASES_H = [['todas', 'Todas'], ['recibida', 'Llegaron'], ['verificada', 'En liquidación'], ['a_cartera', 'Pasaron a Cartera'], ['perdida', 'Pérdida'], ['descontada', 'Descontadas en nómina']]
 const fmt = (v) => `$${Math.round(v || 0).toLocaleString('es-CO')}`
 
 // Cartera > Transferencias: lo que los vendedores reportaron como pagado por
@@ -34,21 +36,37 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
 
   useEffect(() => { cargar() }, [])
 
+  // Historial: todo lo ya resuelto entre dos fechas, con buscador y clasificación.
+  const hace30 = new Date(Date.now() - 30 * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })
+  const [filtroH, setFiltroH] = useState({ desde: hace30, hasta: hoy, texto: '', clase: 'todas' })
+  const [cargandoH, setCargandoH] = useState(false)
+  const traerHistorial = async (empresaId, desde, hasta) => {
+    const { data } = await paginado(() => supabase.from('transferencias_ruta').select('*, vendedores(nombre), rutas(nombre)')
+      .eq('empresa_id', empresaId).in('estado', ['recibida', 'verificada', 'descontada', 'a_cartera', 'perdida'])
+      .gte('fecha', desde || '2000-01-01').lte('fecha', hasta || hoy).order('fecha', { ascending: false }))
+    return data || []
+  }
+  const cambiarFechasH = async (cambio) => {
+    const f = { ...filtroH, ...cambio }
+    setFiltroH(f)
+    setCargandoH(true)
+    setResueltas(await traerHistorial(getEmpresaId(), f.desde, f.hasta))
+    setCargandoH(false)
+  }
+
   const cargar = async ({ silencio } = {}) => {
     if (!silencio) setCargando(true)
     const empresaId = getEmpresaId()
-    const hace30 = new Date(Date.now() - 30 * 86400000).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })
-    const [{ data: pend }, { data: res }, { data: cue }, { data: cls }] = await Promise.all([
+    const [{ data: pend }, res, { data: cue }, { data: cls }] = await Promise.all([
       supabase.from('transferencias_ruta').select('*, vendedores(nombre), rutas(nombre, cuenta_id)')
         .eq('empresa_id', empresaId).in('estado', ['por_verificar', 'cargada']).order('fecha_limite'),
-      supabase.from('transferencias_ruta').select('*, vendedores(nombre), rutas(nombre)')
-        .eq('empresa_id', empresaId).in('estado', ['recibida', 'descontada', 'a_cartera', 'perdida']).gte('fecha', hace30).order('verificada_at', { ascending: false }),
+      traerHistorial(empresaId, filtroH.desde, filtroH.hasta),
       supabase.from('cuentas').select('id, nombre').eq('empresa_id', empresaId).eq('tipo', 'banco').eq('estado', true).order('nombre'),
       paginado(() => supabase.from('clientes').select('id, nombre, dias_credito, apto, edificio, barrio, telefono, nit, rutas(nombre)').eq('empresa_id', empresaId).eq('estado', true).order('nombre')),
     ])
     setClientes(cls || [])
     setPendientes(pend || [])
-    setResueltas(res || [])
+    setResueltas(res)
     setCuentas(cue || [])
     setCargando(false)
     onCambio?.((pend || []).filter(t => t.estado !== 'cargada').length)
@@ -345,6 +363,11 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
   const estaAbierta = (g) => abiertas[g.ruta] ?? (ruta !== 'todas' || (visibles.length === 1 && !g.cobradas))
   const totalPendiente = porVerificar.reduce((s, t) => s + Number(t.valor), 0)
   const vencidas = porVerificar.filter(t => t.fecha_limite && t.fecha_limite < hoy)
+  const textoH = sinTildes(filtroH.texto)
+  const digitosH = filtroH.texto.replace(/\D/g, '')
+  const historialBuscado = resueltas.filter(t => !textoH || sinTildes([t.vendedores?.nombre, t.rutas?.nombre, t.referencia, t.verificada_por, t.motivo_perdida].filter(Boolean).join(' ')).includes(textoH)
+    || (digitosH.length >= 3 && String(Math.round(Number(t.valor || 0))).includes(digitosH)))
+  const historialVisible = filtroH.clase === 'todas' ? historialBuscado : historialBuscado.filter(t => t.estado === filtroH.clase)
   const fechaLinda = (f) => f ? new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }) : '—'
 
   if (cargando) return <p className="text-gray-400 text-center py-10">Cargando...</p>
@@ -584,17 +607,40 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
       )}
       {!esAdmin && pendientes.length > 0 && <p className="text-xs text-gray-400 mb-4 px-1">Solo un administrador puede confirmar que una transferencia llegó.</p>}
 
-      {resueltas.length > 0 && (
-        <>
-          <p className="text-xs font-bold text-gray-500 mb-2 px-1">Resueltas (últimos 30 días)</p>
+      <section aria-label="Historial de transferencias" className="mt-2">
+          <p className="text-sm font-black text-gray-900 mb-2 px-1">Historial de transferencias</p>
+          <div className="flex flex-col gap-2 mb-2">
+            <input value={filtroH.texto} onChange={e => setFiltroH(f => ({ ...f, texto: e.target.value }))} placeholder="Buscar por vendedor, ruta, cliente, referencia o valor" aria-label="Buscar transferencia"
+              className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm bg-white" />
+            <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+              <span>Desde</span><CampoFecha value={filtroH.desde} onChange={e => cambiarFechasH({ desde: e.target.value })} className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm bg-white" />
+              <span>hasta</span><CampoFecha value={filtroH.hasta} onChange={e => cambiarFechasH({ hasta: e.target.value })} className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm bg-white" />
+              {cargandoH && <span>Cargando…</span>}
+            </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Clasificación">
+              {CLASES_H.map(([c, nombre]) => {
+                const n = c === 'todas' ? historialBuscado.length : historialBuscado.filter(t => t.estado === c).length
+                return (
+                  <button key={c} type="button" onClick={() => setFiltroH(f => ({ ...f, clase: c }))} aria-pressed={filtroH.clase === c}
+                    className={`rounded-full px-3 py-1.5 text-xs font-bold border-2 ${filtroH.clase === c ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-200'}`}>
+                    {nombre} · {n}
+                  </button>
+                )
+              })}
+            </div>
+            {historialVisible.length > 0 && <p className="text-xs font-bold text-gray-600 px-1">{historialVisible.length} transferencia{historialVisible.length === 1 ? '' : 's'} · {fmt(historialVisible.reduce((s, t) => s + Number(t.valor || 0), 0))}</p>}
+          </div>
+          {historialVisible.length === 0 ? (
+            <p className="bg-white rounded-xl p-6 text-center text-sm text-gray-500 shadow-sm">{cargandoH ? 'Cargando…' : 'No hay transferencias con ese filtro'}</p>
+          ) : (
           <div className="bg-white rounded-xl shadow-sm divide-y divide-gray-100">
-            {resueltas.map(t => (
+            {historialVisible.map(t => (
               <div key={t.id} className="p-3 text-sm">
               <div className="flex justify-between items-center gap-3">
                 <div className="min-w-0">
-                  <p className="text-gray-700">{t.vendedores?.nombre || ''} · {t.fecha}{t.referencia ? ` · ref ${t.referencia}` : ''}</p>
+                  <p className="text-gray-700">{[t.vendedores?.nombre, t.rutas?.nombre, fechaLinda(t.fecha)].filter(Boolean).join(' · ')}{t.referencia ? ` · ${t.referencia}` : ''}</p>
                   <p className={`text-xs font-bold ${t.estado === 'recibida' ? 'text-emerald-600' : t.estado === 'a_cartera' || t.estado === 'perdida' ? 'text-gray-600' : 'text-brand'}`}>
-                    {t.estado === 'recibida' ? `Llegó · confirmó ${t.verificada_por || ''}` : t.estado === 'a_cartera' ? `No llegó · pasó a Cartera · ${t.verificada_por || ''}`
+                    {t.estado === 'verificada' ? 'Verificada en la liquidación · se corrige desde la liquidación' : t.estado === 'recibida' ? `Llegó · confirmó ${t.verificada_por || ''}${t.cuenta_id && cuentas.find(c => c.id === t.cuenta_id) ? ' · ' + cuentas.find(c => c.id === t.cuenta_id).nombre : ''}` : t.estado === 'a_cartera' ? `No llegó · pasó a Cartera · ${t.verificada_por || ''}`
                       : t.estado === 'perdida' ? `No llegó · pérdida de la empresa · ${t.verificada_por || ''}${t.motivo_perdida ? ' · ' + t.motivo_perdida : ''}` : 'No llegó · descontada en nómina'}
                   </p>
                 </div>
@@ -618,8 +664,8 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
               </div>
             ))}
           </div>
-        </>
-      )}
+          )}
+      </section>
     </div>
   )
 }
