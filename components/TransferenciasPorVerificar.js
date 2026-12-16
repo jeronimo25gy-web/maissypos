@@ -255,6 +255,35 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
       return n
     })
   }
+  // Se marcó "Llegó" por error (Gerencia): vuelve a por verificar, sale la
+  // entrada que se registró en el banco y queda la corrección con motivo.
+  const [devolviendo, setDevolviendo] = useState(null) // { t, motivo }
+  const volverAPorVerificar = async () => {
+    const { t, motivo } = devolviendo
+    if (!esGerencia) return
+    if (!motivo.trim()) { alert('Escriba el motivo.'); return }
+    setGuardando(true)
+    const empresaId = getEmpresaId()
+    const { data: movs } = await supabase.from('movimientos_tesoreria').select('id, cuenta_id, fecha, monto')
+      .eq('empresa_id', empresaId).eq('referencia_tipo', 'transferencia_ruta').eq('referencia_id', t.id)
+    const { data: hecho, error } = await supabase.from('transferencias_ruta').update({ estado: 'por_verificar', verificada_por: null, verificada_at: null })
+      .eq('id', t.id).eq('empresa_id', empresaId).eq('estado', 'recibida').select('id')
+    if (error || !hecho?.length) { setGuardando(false); alert('No se pudo: ' + (error?.message || 'la transferencia ya cambió de estado')); return }
+    if (movs?.length) {
+      const { error: e2 } = await supabase.from('movimientos_tesoreria').delete().in('id', movs.map(m => m.id))
+      if (e2) alert('Volvió a por verificar, pero no se pudo quitar la entrada del banco: ' + e2.message + '. Revísela en Caja y bancos.')
+    }
+    const nombreCuenta = cuentas.find(c => c.id === t.cuenta_id)?.nombre || ''
+    await supabase.from('correcciones').insert({
+      empresa_id: empresaId, tipo: 'transferencia', referencia_id: t.id, motivo: motivo.trim(), usuario: usuario.nombre,
+      antes: { estado: 'recibida', valor: Number(t.valor), cuenta: nombreCuenta, verificada_por: t.verificada_por, verificada_at: t.verificada_at, movimientos: movs || [] },
+      despues: { estado: 'por_verificar' },
+    })
+    setGuardando(false)
+    setDevolviendo(null)
+    cargar({ silencio: true })
+  }
+
   // Apareció la plata o se clasificó mal: vuelve a por verificar y el gasto queda anulado.
   const quitarPerdida = async (t) => {
     if (!esGerencia) return
@@ -560,7 +589,8 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
           <p className="text-xs font-bold text-gray-500 mb-2 px-1">Resueltas (últimos 30 días)</p>
           <div className="bg-white rounded-xl shadow-sm divide-y divide-gray-100">
             {resueltas.map(t => (
-              <div key={t.id} className="p-3 flex justify-between items-center gap-3 text-sm">
+              <div key={t.id} className="p-3 text-sm">
+              <div className="flex justify-between items-center gap-3">
                 <div className="min-w-0">
                   <p className="text-gray-700">{t.vendedores?.nombre || ''} · {t.fecha}{t.referencia ? ` · ref ${t.referencia}` : ''}</p>
                   <p className={`text-xs font-bold ${t.estado === 'recibida' ? 'text-emerald-600' : t.estado === 'a_cartera' || t.estado === 'perdida' ? 'text-gray-600' : 'text-brand'}`}>
@@ -571,7 +601,20 @@ export default function TransferenciasPorVerificar({ usuario, onCambio }) {
                 <div className="text-right shrink-0">
                   <p className="font-bold text-gray-700">{fmt(t.valor)}</p>
                   {t.estado === 'perdida' && esGerencia && <button onClick={() => quitarPerdida(t)} disabled={guardando} className="mt-1 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold px-3 py-1.5 rounded-lg disabled:opacity-50">Volver a por verificar</button>}
+                  {t.estado === 'recibida' && esGerencia && devolviendo?.t.id !== t.id && <button onClick={() => setDevolviendo({ t, motivo: '' })} disabled={guardando} className="mt-1 bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold px-3 py-1.5 rounded-lg disabled:opacity-50">Volver a por verificar</button>}
                 </div>
+              </div>
+              {devolviendo?.t.id === t.id && (
+                <div className="mt-2 flex flex-col gap-2">
+                  <p className="text-xs text-gray-600">Vuelve a por verificar y se quita la entrada de {fmt(t.valor)} que se registró en el banco.</p>
+                  <input value={devolviendo.motivo} onChange={e => setDevolviendo(d => ({ ...d, motivo: e.target.value }))} placeholder="Motivo" aria-label="Motivo"
+                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm" />
+                  <div className="flex gap-2">
+                    <button onClick={() => setDevolviendo(null)} disabled={guardando} className="flex-1 bg-gray-100 text-gray-800 text-xs font-bold py-2 rounded-lg">Cancelar</button>
+                    <button onClick={volverAPorVerificar} disabled={guardando || !devolviendo.motivo.trim()} className="flex-1 bg-gray-900 text-white text-xs font-bold py-2 rounded-lg disabled:opacity-40">{guardando ? 'Guardando…' : 'Confirmar'}</button>
+                  </div>
+                </div>
+              )}
               </div>
             ))}
           </div>
