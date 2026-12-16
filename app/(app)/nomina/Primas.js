@@ -32,6 +32,7 @@ export default function Primas({ base, usuario }) {
   const [pagadas, setPagadas] = useState(null)
   const [variable, setVariable] = useState({})
   const [ajustes, setAjustes] = useState({})
+  const [guardados, setGuardados] = useState({})
   const [marcados, setMarcados] = useState({})
   const [cuentaId, setCuentaId] = useState('')
   const [fecha, setFecha] = useState(hoy)
@@ -43,10 +44,12 @@ export default function Primas({ base, usuario }) {
 
   const cargar = useCallback(async () => {
     const id = getEmpresaId()
-    const [{ data: ps }, { data: pagos }] = await Promise.all([
+    const [{ data: ps }, { data: pagos }, { data: gs }] = await Promise.all([
       supabase.from('nomina_primas').select('*, cuentas(nombre)').eq('empresa_id', id).eq('anio', año).eq('semestre', sem).eq('anulado', false).order('fecha').order('created_at'),
       supabase.from('nomina_pagos').select('empleado_id, periodo, comision, horas_extra').eq('empresa_id', id).gte('periodo', ini.slice(0, 7)).lte('periodo', fin.slice(0, 7)),
+      supabase.from('nomina_primas_ajustes').select('*').eq('empresa_id', id).eq('anio', año).eq('semestre', sem),
     ])
+    setGuardados(Object.fromEntries((gs || []).map(g => [g.empleado_id, g])))
     // Promedio mensual de lo variable: lo pagado en el semestre entre los meses con nómina.
     const v = {}
     ;(pagos || []).forEach(p => {
@@ -67,8 +70,10 @@ export default function Primas({ base, usuario }) {
     const abonos = abonosDe[e.id] || []
     const ultimo = abonos[abonos.length - 1]
     // Con abonos ya hechos, la base y los días son los del último abono (así el saldo no cambia solo).
-    const diasDef = ultimo ? Number(ultimo.dias) : diasCalc
-    const baseDef = ultimo ? Number(ultimo.base_mensual) : sal + aux + varProm
+    // Lo corregido y guardado manda; si no, lo del último abono; si no, el cálculo.
+    const g = guardados[e.id]
+    const diasDef = g?.dias != null ? Number(g.dias) : ultimo ? Number(ultimo.dias) : diasCalc
+    const baseDef = g?.base_mensual != null ? Number(g.base_mensual) : ultimo ? Number(ultimo.base_mensual) : sal + aux + varProm
     const a = ajustes[e.id] || {}
     const dias = a.dias != null && a.dias !== '' ? Math.max(0, Math.min(180, parseInt(a.dias) || 0)) : diasDef
     const baseMes = a.base != null && a.base !== '' ? Number(a.base) || 0 : baseDef
@@ -79,7 +84,9 @@ export default function Primas({ base, usuario }) {
     // Los campos se muestran según el saldo sin ajustes: si dependieran de lo que se
     // está escribiendo, al borrar la base el total queda en 0 y los campos desaparecen.
     const editable = Math.round(baseDef * diasDef / 360) - abonado > 0 || ajustes[e.id] != null
-    return { e, sal, aux, varProm, desde, dias, diasCalc, diasDef, baseDef, baseMes, total, abonos, abonado, saldo, pagar, editable, pagada: abonos.length > 0 && saldo === 0 && !editable, sinIngreso: !e.fecha_inicio }
+    // Cambió la base o los días frente a lo que hay guardado: falta guardar.
+    const sinGuardar = baseMes !== baseDef || dias !== diasDef
+    return { e, g, sal, aux, varProm, desde, dias, diasCalc, diasDef, baseDef, baseMes, total, abonos, abonado, saldo, pagar, editable, sinGuardar, pagada: abonos.length > 0 && saldo === 0 && !editable, sinIngreso: !e.fecha_inicio }
   })
   const porPagar = filas.filter(f => f.saldo > 0)
   const escogidas = porPagar.filter(f => marcados[f.e.id] === true && f.pagar > 0)
@@ -88,6 +95,31 @@ export default function Primas({ base, usuario }) {
   const conAbonos = new Set(pagadas.map(x => x.empleado_id)).size
   const setAjuste = (id, k, v) => { setAjustes({ ...ajustes, [id]: { ...(ajustes[id] || {}), [k]: v } }); setConfirmar(false) }
   const etiqueta = `${NOMBRE[sem].toLowerCase()} ${año}`
+  const sinAjuste = (id, ...ks) => { const a = { ...(ajustes[id] || {}) }; ks.forEach(k => delete a[k]); return a }
+
+  // Guarda la base y los días que se ven para ese empleado y semestre.
+  const guardarAjuste = async (f) => {
+    const { error: e1 } = await supabase.from('nomina_primas_ajustes').upsert({
+      empresa_id: getEmpresaId(), empleado_id: f.e.id, anio: año, semestre: sem, base_mensual: f.baseMes, dias: f.dias, usuario: usuario.nombre, updated_at: new Date().toISOString(),
+    }, { onConflict: 'empresa_id,empleado_id,anio,semestre' })
+    return e1
+  }
+  const guardar = async (f) => {
+    setGuardando(true); setError('')
+    const e1 = await guardarAjuste(f)
+    setGuardando(false)
+    if (e1) { setError('No se pudo guardar: ' + e1.message); return }
+    setAjustes({ ...ajustes, [f.e.id]: sinAjuste(f.e.id, 'base', 'dias') })
+    cargar()
+  }
+  const volverAlCalculo = async (f) => {
+    setGuardando(true); setError('')
+    const { error: e1 } = await supabase.from('nomina_primas_ajustes').delete().eq('id', f.g.id)
+    setGuardando(false)
+    if (e1) { setError('No se pudo quitar la corrección: ' + e1.message); return }
+    setAjustes({ ...ajustes, [f.e.id]: sinAjuste(f.e.id, 'base', 'dias') })
+    cargar()
+  }
 
   const pagar = async () => {
     if (!cuentaId) { setError('Escoja de qué cuenta sale la plata.'); return }
@@ -95,6 +127,7 @@ export default function Primas({ base, usuario }) {
     setGuardando(true); setError('')
     const id = getEmpresaId(), fallos = []
     for (const f of escogidas) {
+      if (f.sinGuardar) await guardarAjuste(f)
       const { data: pr, error: e1 } = await supabase.from('nomina_primas').insert({
         empresa_id: id, empleado_id: f.e.id, anio: año, semestre: sem, desde: f.desde, hasta: fin, dias: f.dias, base_mensual: f.baseMes, valor: f.pagar,
         cuenta_id: cuentaId, fecha, registrado_por: usuario.nombre,
@@ -175,6 +208,20 @@ export default function Primas({ base, usuario }) {
                   <Campo etiqueta="Base mensual"><InputDinero value={ajustes[f.e.id]?.base ?? String(f.baseDef)} onChange={e => setAjuste(f.e.id, 'base', e.target.value)} className={campo} style={campoEstilo} /></Campo>
                   <Campo etiqueta={`Días (de ${f.diasCalc})`}><input inputMode="numeric" value={ajustes[f.e.id]?.dias ?? String(f.diasDef)} onChange={e => setAjuste(f.e.id, 'dias', e.target.value.replace(/\D/g, ''))} className={campo} style={campoEstilo} /></Campo>
                   <Campo etiqueta={f.abonado ? `Pagar ahora (debe ${$(f.saldo)})` : 'Pagar ahora'}><InputDinero value={ajustes[f.e.id]?.pagar ?? String(f.saldo)} onChange={e => setAjuste(f.e.id, 'pagar', e.target.value)} className={campo} style={campoEstilo} /></Campo>
+                </div>
+              )}
+              {(f.sinGuardar || f.g) && (
+                <div className="flex items-center gap-3 flex-wrap text-[13px]" style={{ color: C.gris }}>
+                  {f.sinGuardar
+                    ? <>
+                        <span>Base o días cambiados sin guardar</span>
+                        <Boton tono="tinta" onClick={() => guardar(f)} disabled={guardando}>Guardar</Boton>
+                        <button type="button" onClick={() => setAjustes({ ...ajustes, [f.e.id]: sinAjuste(f.e.id, 'base', 'dias') })} className="font-bold underline underline-offset-4" style={{ color: C.tinta }}>Descartar</button>
+                      </>
+                    : <>
+                        <span>Corregido por {f.g.usuario || 'sin usuario'} el {fechaCorta(f.g.updated_at.slice(0, 10))}</span>
+                        <button type="button" onClick={() => volverAlCalculo(f)} disabled={guardando} className="font-bold underline underline-offset-4" style={{ color: C.tinta }}>Volver al cálculo</button>
+                      </>}
                 </div>
               )}
             </div>

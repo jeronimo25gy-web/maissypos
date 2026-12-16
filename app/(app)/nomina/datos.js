@@ -284,13 +284,14 @@ export async function cargarPrimas(mes) {
   const semestres = [sem === 1 ? [año - 1, 2] : [año, 1], [año, sem]]
   return Promise.all(semestres.map(async ([a, s]) => {
     const { ini, fin } = semestrePrima(a, s)
-    const [{ data: abonos }, { data: pagos }] = await Promise.all([
+    const [{ data: abonos }, { data: pagos }, { data: ajustes }] = await Promise.all([
       supabase.from('nomina_primas').select('empleado_id, valor, dias, base_mensual, fecha, created_at').eq('empresa_id', empresaId).eq('anio', a).eq('semestre', s).eq('anulado', false).order('fecha').order('created_at'),
       supabase.from('nomina_pagos').select('empleado_id, periodo, comision, horas_extra').eq('empresa_id', empresaId).gte('periodo', ini.slice(0, 7)).lte('periodo', fin.slice(0, 7)),
+      supabase.from('nomina_primas_ajustes').select('empleado_id, base_mensual, dias').eq('empresa_id', empresaId).eq('anio', a).eq('semestre', s),
     ])
     const variable = {}
     ;(pagos || []).forEach(x => { const v = (variable[x.empleado_id] = variable[x.empleado_id] || { total: 0, meses: new Set() }); v.total += Number(x.comision || 0) + Number(x.horas_extra || 0); v.meses.add(x.periodo) })
-    return { anio: a, semestre: s, ini, fin, etiqueta: `${s === 1 ? 'primer' : 'segundo'} semestre ${a}`, abonos: abonos || [], variable }
+    return { anio: a, semestre: s, ini, fin, etiqueta: `${s === 1 ? 'primer' : 'segundo'} semestre ${a}`, abonos: abonos || [], variable, ajustes: Object.fromEntries((ajustes || []).map(x => [x.empleado_id, x])) }
   }))
 }
 // Total, abonado y saldo de la prima de un empleado en un semestre (como en Primas).
@@ -300,8 +301,10 @@ export function saldoPrima(e, p, sem) {
   const calc = primaDe(e, p, v?.meses.size ? v.total / v.meses.size : 0, sem.ini, sem.fin)
   const abonos = sem.abonos.filter(x => x.empleado_id === e.id)
   const ultimo = abonos[abonos.length - 1]
-  const dias = ultimo ? Number(ultimo.dias) : calc.dias
-  const base = ultimo ? Number(ultimo.base_mensual) : calc.baseMes
+  // Base y días corregidos en Primas mandan sobre el último abono y el cálculo.
+  const g = sem.ajustes?.[e.id]
+  const dias = g?.dias != null ? Number(g.dias) : ultimo ? Number(ultimo.dias) : calc.dias
+  const base = g?.base_mensual != null ? Number(g.base_mensual) : ultimo ? Number(ultimo.base_mensual) : calc.baseMes
   const total = Math.round(base * dias / 360)
   const abonado = abonos.reduce((s, x) => s + Number(x.valor || 0), 0)
   return { total, abonado, saldo: Math.max(0, total - abonado), dias, base, desde: calc.desde }
