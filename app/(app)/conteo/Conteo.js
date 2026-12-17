@@ -148,7 +148,7 @@ export default function Conteo({ embebido, alVolver, alGuardar }) {
     const descuadresRows = registros.filter(r => r.diferencia !== 0)
     const desgloseDe = (sku) => {
       const info = infoPorSku[sku]
-      return info ? { conteo_anterior: info.cantidadConteo, fecha_conteo: info.fechaConteo, entradas: info.comprado || 0, devuelto: info.devuelto || 0, despachado: info.despachado || 0, salidas: info.salida || 0, costo: costo(sku) } : { costo: costo(sku) }
+      return info ? { conteo_anterior: info.cantidadConteo, fecha_conteo: info.desdeCreacion ? null : info.fechaConteo, entradas: info.comprado || 0, devuelto: info.devuelto || 0, despachado: info.despachado || 0, salidas: info.salida || 0, costo: costo(sku) } : { costo: costo(sku) }
     }
 
     if (descuadresRows.length > 0) {

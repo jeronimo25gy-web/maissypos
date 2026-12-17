@@ -176,7 +176,7 @@ export default function AjustesInventario() {
   const cadena = (d) => {
     const g = d.desglose
     if (!g || g.conteo_anterior == null) return null
-    const partes = [`conteo del ${fechaCorta(g.fecha_conteo)} (${g.conteo_anterior})`]
+    const partes = [g.fecha_conteo ? `conteo del ${fechaCorta(g.fecha_conteo)} (${g.conteo_anterior})` : `sin conteo previo (${g.conteo_anterior})`]
     if (g.entradas) partes.push(`+ entradas (${g.entradas})`)
     if (g.devuelto) partes.push(`+ devuelto de rutas (${g.devuelto})`)
     if (g.despachado) partes.push(`− despachos (${g.despachado})`)

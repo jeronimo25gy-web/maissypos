@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
-import { anotarDiferenciaDespacho } from '@/lib/inventario-helpers'
+import { anotarDiferenciaDespacho, calcularStockPorSku } from '@/lib/inventario-helpers'
 
 // Corregir un despacho que ya salió (solo Gerencia), de hoy o de otro día y
 // aunque ya esté liquidado: en ese caso también se ajusta su liquidación (lo
@@ -25,6 +25,8 @@ export default function Corregir({ despacho, esProduccion, usuario, onCerrar, on
   const [motivo, setMotivo] = useState('')
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
+  // Aviso de bodega en negativo: se guarda solo si se confirma con estos mismos cambios.
+  const [avisoStock, setAvisoStock] = useState(null)
 
   useEffect(() => {
     const empresaId = getEmpresaId()
@@ -51,6 +53,16 @@ export default function Corregir({ despacho, esProduccion, usuario, onCerrar, on
     if (cambios.some(c => !(c.despues >= 0))) { setError('Revise las cantidades.'); return }
     setGuardando(true); setError('')
     const empresaId = getEmpresaId()
+    // Lo que se sube sale de bodega: si no alcanza, avisa antes de guardar
+    // (16 dic: se agregaron quesos sin que hubiera existencias).
+    const firma = JSON.stringify(cambios)
+    if (avisoStock?.firma !== firma) {
+      const stock = await calcularStockPorSku({ empresaId }).catch(() => ({}))
+      const faltan = cambios.filter(c => c.despues > c.antes && stock[c.sku] && (esProduccion || !stock[c.sku].sinConteo) && c.despues - c.antes > Number(stock[c.sku].stockActual))
+        .map(c => `${nombre(c.sku)}: hay ${txt(stock[c.sku].stockActual)} en bodega y se suman ${txt(c.despues - c.antes)}`)
+      if (faltan.length) { setAvisoStock({ firma, texto: faltan.join(' · ') }); setGuardando(false); return }
+    }
+    setAvisoStock(null)
     const liquidado = despacho.estado === 'liquidado'
     const { data: liqs } = liquidado ? await supabase.from('liquidaciones').select('*').eq('despacho_id', despacho.id).eq('empresa_id', empresaId) : { data: [] }
     if (liquidado) {
@@ -174,8 +186,15 @@ export default function Corregir({ despacho, esProduccion, usuario, onCerrar, on
         <input value={motivo} onChange={e => setMotivo(e.target.value)} placeholder="Ejemplo: eran 4 grandes blancas y 4 amarillas" className={campo} style={{ borderColor: C.linea, color: C.tinta }} />
       </label>
       {error && <b className="text-[13.5px]" style={{ color: C.rojo }}>{error}</b>}
+      {avisoStock && avisoStock.firma === JSON.stringify(cambios) && (
+        <div className="rounded-xl px-3 py-2.5 text-[13.5px] flex flex-col gap-1" style={{ border: `1.5px solid ${C.rojo}` }}>
+          <b style={{ color: C.rojo }}>La bodega quedaría en negativo</b>
+          <span>{avisoStock.texto}.</span>
+          <span style={{ color: C.gris }}>Revise si falta registrar una compra. Si de verdad salió ese producto, pulse otra vez para guardar.</span>
+        </div>
+      )}
       <button type="button" onClick={guardar} disabled={guardando || !cambios.length} className="min-h-[46px] rounded-xl font-bold text-white disabled:opacity-40" style={{ background: 'var(--primario)' }}>
-        {guardando ? 'Guardando…' : cambios.length ? `Guardar corrección (${cambios.length} ${cambios.length === 1 ? 'cambio' : 'cambios'})` : 'Guardar corrección'}
+        {guardando ? 'Guardando…' : avisoStock && avisoStock.firma === JSON.stringify(cambios) ? 'Guardar de todas formas' : cambios.length ? `Guardar corrección (${cambios.length} ${cambios.length === 1 ? 'cambio' : 'cambios'})` : 'Guardar corrección'}
       </button>
       {datos.corr.length > 0 && (
         <div className="flex flex-col gap-1 pt-1">
