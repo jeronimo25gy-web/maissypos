@@ -18,7 +18,7 @@ const campo = 'w-full min-h-[42px] rounded-xl px-3 text-[15px] bg-white border-[
 const num = (t) => Number(String(t ?? '').replace(',', '.'))
 const txt = (n) => Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 })
 
-export default function Corregir({ despacho, esProduccion, usuario, onCerrar, onListo }) {
+export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) {
   const [datos, setDatos] = useState(null)
   const [nuevos, setNuevos] = useState({}) // sku -> texto
   const [agregar, setAgregar] = useState('')
@@ -49,7 +49,7 @@ export default function Corregir({ despacho, esProduccion, usuario, onCerrar, on
 
   const guardar = async () => {
     if (!cambios.length) { setError('No hay cambios.'); return }
-    if (!motivo.trim()) { setError('Escriba el motivo de la corrección.'); return }
+    if (motivo.trim().length < 10) { setError('Escriba el motivo de la corrección (mínimo 10 caracteres): queda registrado con su nombre.'); return }
     if (cambios.some(c => !(c.despues >= 0))) { setError('Revise las cantidades.'); return }
     setGuardando(true); setError('')
     const empresaId = getEmpresaId()
@@ -63,41 +63,46 @@ export default function Corregir({ despacho, esProduccion, usuario, onCerrar, on
       if (faltan.length) { setAvisoStock({ firma, texto: faltan.join(' · ') }); setGuardando(false); return }
     }
     setAvisoStock(null)
-    const liquidado = despacho.estado === 'liquidado'
-    const { data: liqs } = liquidado ? await supabase.from('liquidaciones').select('*').eq('despacho_id', despacho.id).eq('empresa_id', empresaId) : { data: [] }
-    if (liquidado) {
-      const negativo = cambios.find(c => { const l = (liqs || []).find(x => x.sku === c.sku); return l && Number(l.vendido_neto) + (c.despues - c.antes) < 0 })
-      if (negativo) { setError(`${nombre(negativo.sku)}: con esa cantidad lo vendido quedaría negativo. Corrija primero la devolución en la liquidación.`); setGuardando(false); return }
+    try {
+      // Todo en una sola operación de la base (solo Gerencia): el despacho, sus
+      // totales, la liquidación si ya estaba cerrada y la corrección con su
+      // motivo. O queda todo o nada; si el despacho cambió mientras se corregía
+      // (o es un reintento de algo ya guardado) no se aplica nada (17 dic).
+      const { error: e } = await supabase.rpc('corregir_despacho', {
+        p_despacho: despacho.id,
+        p_cambios: cambios.map(c => ({ sku: c.sku, antes: c.antes, despues: c.despues })),
+        p_motivo: motivo.trim(),
+      })
+      if (e) throw e
+    } catch (e) {
+      setError('No se pudo guardar: ' + (e.message || e))
+      setGuardando(false)
+      return
     }
+    // Ya quedó guardada. Lo que sigue mueve el inventario; si algo falla se
+    // avisa para ajustarlo en Ajustes de inventario (no se repite la corrección).
+    const pendientes = []
     try {
       for (const c of cambios) {
-        const linea = datos.det.find(d => d.sku === c.sku)
-        if (linea) {
-          const viejo = Math.min(Number(linea.lote_viejo_x || 0), c.despues)
-          const { error: e } = await supabase.from('despachos_detalle').update({ total: c.despues, lote_viejo_x: viejo, lote_nuevo_y: c.despues - viejo }).eq('id', linea.id)
-          if (e) throw e
-        } else {
-          const precio = datos.precios[c.sku] ?? Number(datos.prods.find(p => p.sku === c.sku)?.precio_venta || 0)
-          const { error: e } = await supabase.from('despachos_detalle').insert({ empresa_id: empresaId, despacho_id: despacho.id, sku: c.sku, total: c.despues, lote_viejo_x: 0, lote_nuevo_y: c.despues, precio_unitario: precio })
-          if (e) throw e
-        }
         // En la planta: lo que se suma sale del día más reciente; lo que se
         // quita vuelve primero al día más reciente.
-        if (esProduccion) {
-          const dif = c.despues - c.antes
-          if (dif > 0) {
-            const { data: ult } = await supabase.from('inventario_mov').select('fecha').eq('empresa_id', empresaId).eq('sku', c.sku).eq('tipo_movimiento', 'entrada').ilike('referencia', 'Producci%').lte('fecha', obtenerFechaActual()).order('fecha', { ascending: false }).limit(1)
-            await supabase.from('lotes_salida').insert({ empresa_id: empresaId, despacho_id: despacho.id, sku: c.sku, fecha_lote: ult?.[0]?.fecha || obtenerFechaActual(), cantidad: dif })
-          } else {
-            let falta = -dif
-            const { data: filas } = await supabase.from('lotes_salida').select('id, cantidad').eq('despacho_id', despacho.id).eq('sku', c.sku).order('fecha_lote', { ascending: false })
-            for (const f of filas || []) {
-              if (falta <= 0) break
-              const quita = Math.min(falta, Number(f.cantidad))
-              if (quita >= Number(f.cantidad)) await supabase.from('lotes_salida').delete().eq('id', f.id)
-              else await supabase.from('lotes_salida').update({ cantidad: Number(f.cantidad) - quita }).eq('id', f.id)
-              falta -= quita
-            }
+        if (!esProduccion) continue
+        const dif = c.despues - c.antes
+        if (dif > 0) {
+          const { data: ult } = await supabase.from('inventario_mov').select('fecha').eq('empresa_id', empresaId).eq('sku', c.sku).eq('tipo_movimiento', 'entrada').ilike('referencia', 'Producci%').lte('fecha', obtenerFechaActual()).order('fecha', { ascending: false }).limit(1)
+          const { error: e } = await supabase.from('lotes_salida').insert({ empresa_id: empresaId, despacho_id: despacho.id, sku: c.sku, fecha_lote: ult?.[0]?.fecha || obtenerFechaActual(), cantidad: dif })
+          if (e) pendientes.push(`día de producción de ${nombre(c.sku)}`)
+        } else {
+          let falta = -dif
+          const { data: filas } = await supabase.from('lotes_salida').select('id, cantidad').eq('despacho_id', despacho.id).eq('sku', c.sku).order('fecha_lote', { ascending: false })
+          for (const f of filas || []) {
+            if (falta <= 0) break
+            const quita = Math.min(falta, Number(f.cantidad))
+            const { error: e } = quita >= Number(f.cantidad)
+              ? await supabase.from('lotes_salida').delete().eq('id', f.id)
+              : await supabase.from('lotes_salida').update({ cantidad: Number(f.cantidad) - quita }).eq('id', f.id)
+            if (e) { pendientes.push(`día de producción de ${nombre(c.sku)}`); break }
+            falta -= quita
           }
         }
       }
@@ -108,46 +113,13 @@ export default function Corregir({ despacho, esProduccion, usuario, onCerrar, on
         cambios: cambios.map(c => ({ sku: c.sku, dif: c.despues - c.antes, creado: datos.det.find(d => d.sku === c.sku)?.created_at })),
         referencia: `Corrección de despacho · ${despacho.rutas?.nombre || 'ruta'} ${despacho.fecha}`,
       })
-      if (errInv) throw new Error('no se pudo ajustar el inventario: ' + errInv)
-      // Ya liquidado: lo que se suma (o se quita) cuenta como vendido y cambia lo que debía entregar.
-      if (liquidado) {
-        let ajusteEntrega = 0
-        for (const c of cambios) {
-          const dif = c.despues - c.antes
-          const l = (liqs || []).find(x => x.sku === c.sku)
-          const linea = datos.det.find(d => d.sku === c.sku)
-          const precio = l && Number(l.vendido_neto) > 0 ? Number(l.efectivo_esperado) / Number(l.vendido_neto)
-            : Number(linea?.precio_unitario ?? datos.precios[c.sku] ?? datos.prods.find(p => p.sku === c.sku)?.precio_venta ?? 0)
-          if (l) {
-            const { error: e } = await supabase.from('liquidaciones').update({ despachado: Number(l.despachado) + dif, vendido_neto: Number(l.vendido_neto) + dif, efectivo_esperado: Math.round((Number(l.efectivo_esperado) + dif * precio) * 100) / 100 }).eq('id', l.id)
-            if (e) throw e
-          } else {
-            const { error: e } = await supabase.from('liquidaciones').insert({ empresa_id: empresaId, fecha: despacho.fecha, despacho_id: despacho.id, vendedor_id: despacho.vendedor_id, sku: c.sku, despachado: dif, devuelto: 0, cambio: 0, vendido_neto: dif, efectivo_esperado: dif * precio, efectivo_real: 0 })
-            if (e) throw e
-          }
-          ajusteEntrega += dif * precio
-        }
-        const { data: ld } = await supabase.from('liquidaciones_detalle').select('id, diferencia').eq('despacho_id', despacho.id).eq('empresa_id', empresaId).maybeSingle()
-        if (ld) {
-          const { error: e } = await supabase.from('liquidaciones_detalle').update({ diferencia: Math.round((Number(ld.diferencia || 0) - ajusteEntrega) * 100) / 100 }).eq('id', ld.id)
-          if (e) throw e
-        }
-      }
-      const { data: det } = await supabase.from('despachos_detalle').select('total, precio_unitario').eq('despacho_id', despacho.id)
-      const und = (det || []).reduce((s, d) => s + Number(d.total || 0), 0)
-      const valor = (det || []).reduce((s, d) => s + Number(d.total || 0) * Number(d.precio_unitario || 0), 0)
-      const { error: e1 } = await supabase.from('despachos_encab').update({ total_und: und, total_valor: valor }).eq('id', despacho.id)
-      if (e1) throw e1
-      const { error: e2 } = await supabase.from('correcciones').insert({
-        empresa_id: empresaId, tipo: 'despacho', referencia_id: despacho.id, motivo: motivo.trim(), usuario: usuario.nombre,
-        antes: cambios.map(c => ({ sku: c.sku, nombre: nombre(c.sku), cantidad: c.antes })), despues: cambios.map(c => ({ sku: c.sku, nombre: nombre(c.sku), cantidad: c.despues })),
-      })
-      if (e2) throw e2
-      onListo()
+      if (errInv) pendientes.push('ajuste de inventario (' + errInv + ')')
     } catch (e) {
-      setError('No se pudo guardar: ' + (e.message || e))
+      pendientes.push('ajuste de inventario (' + (e.message || e) + ')')
     }
+    if (pendientes.length) alert('La corrección quedó guardada, pero no se pudo completar: ' + pendientes.join(', ') + '. Ajústelo en Ajustes de inventario; no vuelva a guardar la corrección.')
     setGuardando(false)
+    onListo()
   }
 
   const disponibles = datos.prods.filter(p => !skus.includes(p.sku))

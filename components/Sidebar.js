@@ -40,6 +40,7 @@ import {
   ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
   CalendarDaysIcon,
+  ShieldCheckIcon,
 } from '@heroicons/react/24/outline'
 
 // Catalogo de modelos de negocio que puede tener una empresa. Un modulo sin
@@ -88,6 +89,7 @@ export const MODULOS = [
   { id: 'por-pagar', nombre: 'Por pagar', icon: CalendarDaysIcon, roles: ['admin'], ruta: '/por-pagar', grupo: 'finanzas' },
   { id: 'nomina', nombre: 'Nómina', icon: UserGroupIcon, roles: ['admin'], ruta: '/nomina', grupo: 'finanzas' },
   { id: 'reportes', nombre: 'Reportes', icon: ChartBarIcon, roles: ['admin'], ruta: '/reportes', grupo: 'analisis' },
+  { id: 'auditoria', nombre: 'Auditoría', icon: ShieldCheckIcon, roles: [], ruta: '/auditoria', grupo: 'analisis' },
   { id: 'costeo', nombre: 'Costos', icon: PresentationChartBarIcon, roles: ['admin'], ruta: '/costeo', grupo: 'analisis' },
   { id: 'maestros', nombre: 'Maestros', icon: Square3Stack3DIcon, roles: ['admin'], ruta: '/maestros', grupo: 'ajustes' },
   { id: 'vehiculos', nombre: 'Vehículos y activos', icon: WrenchScrewdriverIcon, roles: ['admin'], ruta: '/vehiculos', modelos: ['distribucion', 'produccion'], grupo: 'ajustes' },
