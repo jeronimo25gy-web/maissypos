@@ -74,6 +74,9 @@ export default function Cambios() {
   const [cargandoPorReponer, setCargandoPorReponer] = useState(false)
   // Por reponer que se va a descontar al proveedor: { id, valor }.
   const [descontando, setDescontando] = useState(null)
+  // Reposicion por partes: { id, cantidad } y lo ya repuesto de cada cambio.
+  const [reponiendo, setReponiendo] = useState(null)
+  const [repuestasPorCambio, setRepuestasPorCambio] = useState({})
   const router = useRouter()
   const vistaInicial = useRef(false)
 
@@ -356,24 +359,33 @@ export default function Cambios() {
       .eq('empresa_id', getEmpresaId()).eq('pendiente_reponer', true).is('repuesto_at', null)
       .order('fecha', { ascending: true })
     setPorReponer(data || [])
+    // Lo que el proveedor ya repuso de cada cambio (reposiciones por partes).
+    const rep = {}
+    for (const trozo of enTrozos((data || []).map(n => n.id))) {
+      const { data: hechas } = await supabase.from('novedades').select('repuesto_de, cantidad, repuesto_at, repuesto_por')
+        .eq('empresa_id', getEmpresaId()).in('repuesto_de', trozo).order('repuesto_at', { ascending: true })
+      ;(hechas || []).forEach(h => { (rep[h.repuesto_de] = rep[h.repuesto_de] || []).push(h) })
+    }
+    setRepuestasPorCambio(rep)
     setCargandoPorReponer(false)
   }
 
+  // El proveedor repone todo o una parte. Si es una parte, la base divide el
+  // cambio: lo repuesto queda en su propia fila (con fecha y quien) y el cambio
+  // sigue en Por reponer con lo que falta. Lo repuesto entra a bodega.
+  const abrirReposicion = (n) => setReponiendo(r => r?.id === n.id ? null : { id: n.id, cantidad: String(n.cantidad) })
   const marcarRepuesto = async (n) => {
-    if (!confirm(`¿${n.proveedores?.nombre || 'El proveedor'} ya repuso ${n.cantidad} und de ${getProducto(n.sku)?.nombre || n.sku}?`)) return
+    const cant = parseFloat(String(reponiendo?.cantidad || '').replace(',', '.'))
+    if (!(cant > 0)) { alert('Escriba cuántas unidades repuso el proveedor'); return }
+    if (cant > Number(n.cantidad)) { alert(`Solo quedan ${n.cantidad} und por reponer`); return }
+    const nombre = getProducto(n.sku)?.nombre || n.sku
+    const resta = Number(n.cantidad) - cant
+    if (!confirm(`¿${n.proveedores?.nombre || 'El proveedor'} repuso ${cant} und de ${nombre}?\n\nEntran ${cant} und a bodega${resta > 0 ? ` y quedan ${resta} und por reponer` : ' y el cambio queda completo'}.`)) return
     setProcesandoId(n.id)
-    const { error } = await supabase.from('novedades')
-      .update({ repuesto_at: new Date().toISOString(), repuesto_por: usuario.nombre, revisado: true })
-      .eq('id', n.id).eq('empresa_id', getEmpresaId())
-    if (error) { setProcesandoId(null); alert('Error: ' + error.message); return }
-    // La unidad buena que trajo el proveedor entra a bodega (la mala ya habia
-    // salido: apartada en bodega o cambiada al cliente en ruta).
-    const { error: errMov } = await supabase.from('inventario_mov').insert({
-      empresa_id: getEmpresaId(), sku: n.sku, cantidad: n.cantidad, fecha: obtenerFechaActual(),
-      tipo_movimiento: 'entrada', referencia: 'Cambio - repuesto por proveedor',
-    })
+    const { error } = await supabase.rpc('reponer_cambio', { p_novedad: n.id, p_cantidad: cant, p_registrado_por: usuario.nombre })
     setProcesandoId(null)
-    if (errMov) alert('Quedo marcado como repuesto, pero no se pudo sumar al inventario: ' + errMov.message)
+    if (error) { alert('Error: ' + error.message); return }
+    setReponiendo(null)
     cargarPorReponer()
   }
 
@@ -870,12 +882,43 @@ export default function Cambios() {
                         </div>
                         {g.items.map((n, i) => (
                           <div data-fila key={n.id} className="flex flex-wrap justify-between gap-3 items-center py-2 text-[14px]" style={{ borderTop: i ? `1px solid ${C.linea}` : `1px solid ${C.linea}` }}>
-                            <span className="min-w-0"><b>{getProducto(n.sku)?.nombre || n.sku}</b> · {n.cantidad} und<span className="block text-[12.5px]" style={{ color: C.gris }}>{fechaCorta(n.fecha)}{n.motivo ? ` · ${n.motivo}` : ''}</span></span>
+                            <span className="min-w-0"><b>{getProducto(n.sku)?.nombre || n.sku}</b> · {n.cantidad} und{repuestasPorCambio[n.id] ? ' pendientes' : ''}<span className="block text-[12.5px]" style={{ color: C.gris }}>{fechaCorta(n.fecha)}{n.motivo ? ` · ${n.motivo}` : ''}</span>
+                              {repuestasPorCambio[n.id] && (() => {
+                                const hechas = repuestasPorCambio[n.id]
+                                const ya = hechas.reduce((s, h) => s + Number(h.cantidad || 0), 0)
+                                const total = ya + Number(n.cantidad || 0)
+                                return (
+                                  <span className="block mt-1">
+                                    <span className="block h-1.5 rounded-full overflow-hidden" style={{ background: C.suave }} aria-hidden="true"><span className="block h-full" style={{ width: `${(ya / total) * 100}%`, background: C.verde }} /></span>
+                                    <span className="block text-[12.5px] font-bold mt-1" style={{ color: C.verde }}>Repuestas {ya} de {total} und</span>
+                                    {hechas.map((h, j) => <span key={j} className="block text-[12px]" style={{ color: C.gris }}>{new Date(h.repuesto_at).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })} · {h.cantidad} und{h.repuesto_por ? ` · ${h.repuesto_por}` : ''}</span>)}
+                                  </span>
+                                )
+                              })()}
+                            </span>
                             <span className="flex gap-1.5 shrink-0">
                               <button onClick={() => pasarAPerdida(n)} disabled={procesandoId === n.id} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold disabled:opacity-50" style={{ background: C.suave }}>Pérdida</button>
-                              <button onClick={() => descontando?.id === n.id ? setDescontando(null) : abrirDescuento(n)} disabled={procesandoId === n.id || !n.proveedor_id} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold disabled:opacity-50" style={{ background: descontando?.id === n.id ? C.tinta : C.suave, color: descontando?.id === n.id ? '#fff' : C.tinta }}>Descontar</button>
-                              <button onClick={() => marcarRepuesto(n)} disabled={procesandoId === n.id} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold disabled:opacity-50" style={{ background: C.verdeF, color: C.verde }}>{procesandoId === n.id ? '…' : 'Repuesto'}</button>
+                              <button onClick={() => { setReponiendo(null); descontando?.id === n.id ? setDescontando(null) : abrirDescuento(n) }} disabled={procesandoId === n.id || !n.proveedor_id} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold disabled:opacity-50" style={{ background: descontando?.id === n.id ? C.tinta : C.suave, color: descontando?.id === n.id ? '#fff' : C.tinta }}>Descontar</button>
+                              <button onClick={() => { setDescontando(null); abrirReposicion(n) }} disabled={procesandoId === n.id} aria-expanded={reponiendo?.id === n.id} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold disabled:opacity-50" style={reponiendo?.id === n.id ? { background: C.verde, color: '#fff' } : { background: C.verdeF, color: C.verde }}>Repuesto</button>
                             </span>
+                            {reponiendo?.id === n.id && (() => {
+                              const cant = parseFloat(String(reponiendo.cantidad || '').replace(',', '.')) || 0
+                              const resta = Number(n.cantidad) - cant
+                              return (
+                                <div className="basis-full flex flex-wrap gap-2 items-end pt-1">
+                                  <label className="text-[12.5px] font-bold flex-1 min-w-[180px]" style={{ color: C.gris }}>Unidades que repuso {n.proveedores?.nombre || 'el proveedor'}
+                                    <span className="flex gap-1.5 mt-1">
+                                      <input type="number" inputMode="numeric" min="1" max={n.cantidad} value={reponiendo.cantidad} onChange={e => { const v = e.target.value; setReponiendo(r => ({ ...r, cantidad: v })) }} className={campo + ' font-bold'} style={{ borderColor: C.linea, color: C.tinta }} />
+                                      <button type="button" onClick={() => setReponiendo(r => ({ ...r, cantidad: String(n.cantidad) }))} className="px-3 min-h-[42px] rounded-xl text-[13px] font-bold whitespace-nowrap" style={{ background: C.suave, color: C.tinta }}>Todas ({n.cantidad})</button>
+                                    </span>
+                                    <span className="block font-normal mt-1" style={{ color: cant > Number(n.cantidad) ? C.rojo : C.gris }}>
+                                      {cant > Number(n.cantidad) ? `Solo quedan ${n.cantidad} und por reponer` : cant > 0 ? `Entran ${cant} und a bodega · ${resta > 0 ? `quedan ${resta} und por reponer` : 'el cambio queda completo'}` : 'Escriba la cantidad recibida'}
+                                    </span>
+                                  </label>
+                                  <button onClick={() => marcarRepuesto(n)} disabled={procesandoId === n.id || !(cant > 0) || cant > Number(n.cantidad)} className="px-4 min-h-[40px] rounded-xl text-[13px] font-bold text-white disabled:opacity-50" style={{ background: C.verde }}>{procesandoId === n.id ? 'Guardando…' : 'Confirmar reposición'}</button>
+                                </div>
+                              )
+                            })()}
                             {descontando?.id === n.id && (
                               <div className="basis-full flex flex-wrap gap-2 items-end pt-1">
                                 <label className="text-[12.5px] font-bold flex-1 min-w-[180px]" style={{ color: C.gris }}>Valor a descontar a {n.proveedores?.nombre || 'el proveedor'}
@@ -943,7 +986,12 @@ export default function Cambios() {
                         <span className="block text-[12.5px]" style={{ color: C.gris }}>
                           {fechaCorta(n.fecha)} · {nombreTipo(n.tipo)} · {n.momento === 'en_bodega' ? 'en bodega' : 'en ruta'}{n.destino ? (n.destino === 'reproceso' ? ' · reproceso' : ' · desecho') : ''}{n.vendedores?.nombre ? ` · ${n.vendedores.nombre}` : ''}{n.nombre_cliente ? ` · ${n.nombre_cliente}` : ''}{n.proveedores?.nombre ? ` · ${n.proveedores.nombre}` : ''}{n.motivo ? ` · ${n.motivo}` : ''}
                         </span>
-                        {n.pendiente_reponer && <span className="block text-[12.5px] font-bold" style={{ color: n.repuesto_at ? C.verde : C.ambar }}>{n.repuesto_at ? `Repuesto el ${new Date(n.repuesto_at).toLocaleDateString('es-CO')}${n.repuesto_por ? ` (${n.repuesto_por})` : ''}` : 'Pendiente por reponer'}</span>}
+                        {n.pendiente_reponer && (() => {
+                          const ya = historialItems.filter(h => h.repuesto_de === n.id).reduce((s, h) => s + Number(h.cantidad || 0), 0)
+                          const texto = n.repuesto_at ? `Repuesto el ${new Date(n.repuesto_at).toLocaleDateString('es-CO')}${n.repuesto_por ? ` (${n.repuesto_por})` : ''}${n.repuesto_de ? ' · reposición parcial' : ''}`
+                            : ya > 0 ? `Pendiente por reponer · ya repuso ${ya} de ${ya + Number(n.cantidad || 0)} und` : 'Pendiente por reponer'
+                          return <span className="block text-[12.5px] font-bold" style={{ color: n.repuesto_at ? C.verde : C.ambar }}>{texto}</span>
+                        })()}
                       </span>
                       <span className="shrink-0 flex flex-col items-end gap-1">
                         {n.valor ? <b className="tabular-nums">{$(n.valor)}</b> : null}
