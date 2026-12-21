@@ -345,7 +345,8 @@ export default function Liquidacion() {
 
   const cargarReaperturas = async (id) => {
     const [{ data }, { data: det }] = await Promise.all([
-      supabase.from('liquidaciones_reaperturas').select('*').eq('despacho_id', id).eq('empresa_id', getEmpresaId()).order('created_at', { ascending: false }),
+      // Una liquidación agrupada guarda la reapertura con otro despacho del grupo.
+      supabase.from('liquidaciones_reaperturas').select('*').or(`despacho_id.eq.${id},despacho_ids.cs.{${id}}`).eq('empresa_id', getEmpresaId()).order('created_at', { ascending: false }),
       supabase.from('liquidaciones_detalle').select('created_at').eq('despacho_id', id).eq('empresa_id', getEmpresaId()).order('created_at', { ascending: false }).limit(1),
     ])
     setReaperturas(data || [])
@@ -884,6 +885,19 @@ export default function Liquidacion() {
       alert('Hay obsequios incompletos: cada uno necesita producto y cantidad. Completalos o borra la cantidad.')
       return
     }
+    // Un gasto, crédito o abono con valor pero sin categoría o cliente entraba
+    // en el cuadre y no se guardaba: el dinero quedaba descontado sin registro.
+    const incompletos = [
+      ...gastos.filter(g => parseFloat(g.valor) > 0 && ((g.sku || g.esCompra) ? !(g.sku && parseFloat(g.cantidad) > 0) : !g.categoria))
+        .map(g => `Gasto de ${$(parseFloat(g.valor))}: ${(g.sku || g.esCompra) ? 'falta el insumo o la cantidad' : 'falta la categoría'}`),
+      ...fiados.filter(f => parseFloat(f.valor) > 0 && !f.nombre?.trim()).map(f => `Crédito de ${$(parseFloat(f.valor))}: falta el cliente`),
+      ...pagosFiados.filter(p => parseFloat(p.valor) > 0 && !((p.cartera_fiados_id && p.cartera_fiados_id !== '__otro__') || p.nombre_manual?.trim()))
+        .map(p => `Abono de ${$(parseFloat(p.valor))}: falta el cliente`),
+    ]
+    if (incompletos.length > 0) {
+      alert('Complete estos registros o borre su valor antes de guardar:\n\n' + incompletos.join('\n'))
+      return
+    }
     const regaladoPorSku = {}
     ;[...obsequios, ...consumoPropio].forEach(o => { if (o.sku) regaladoPorSku[o.sku] = (regaladoPorSku[o.sku] || 0) + (parseFloat(o.cantidad) || 0) })
     const excedidos = lineasMezcladas().filter(l => (regaladoPorSku[l.sku] || 0) > l.vendidoNeto + 0.0001)
@@ -992,15 +1006,6 @@ export default function Liquidacion() {
       // Todo lo que no depende entre sí se guarda al mismo tiempo (antes iba
       // una cosa tras otra y la liquidación tardaba mucho en guardar).
       const resultadosGuardar = await Promise.allSettled([
-        async () => { // estado
-          const idsGrupo = grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id]
-          const { error: errDespacho } = await supabase.from('despachos_encab').update({ estado: 'liquidado' }).in('id', idsGrupo)
-          if (errDespacho) fallos.push('estado del despacho')
-          const { error: errBorrador } = await supabase.from('liquidaciones_borrador')
-            .update({ estado: 'aprobado', aprobado_por: usuario?.nombre || null, aprobado_at: new Date().toISOString() })
-            .in('despacho_id', idsGrupo).in('estado', ['por_aprobar', 'en_curso']).eq('empresa_id', empresaId)
-          if (errBorrador) fallos.push('marcar como aprobada la liquidacion enviada por el vendedor')
-        },
         async () => { // detalle
           const { data: detGuardado, error: errDetalle } = await supabase.from('liquidaciones_detalle').insert({
             empresa_id: empresaId,
@@ -1379,6 +1384,18 @@ export default function Liquidacion() {
         },
       ].map(f => f()))
       resultadosGuardar.forEach(r => { if (r.status === 'rejected') fallos.push(r.reason?.message || 'un paso del guardado') })
+
+      // Se confirma al final, cuando ya se guardó todo: lo que se escriba en una
+      // liquidación confirmada queda como cambio posterior (con motivo).
+      {
+        const idsGrupo = grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id]
+        const { error: errDespacho } = await supabase.from('despachos_encab').update({ estado: 'liquidado' }).in('id', idsGrupo)
+        if (errDespacho) fallos.push('estado del despacho')
+        const { error: errBorrador } = await supabase.from('liquidaciones_borrador')
+          .update({ estado: 'aprobado', aprobado_por: usuario?.nombre || null, aprobado_at: new Date().toISOString() })
+          .in('despacho_id', idsGrupo).in('estado', ['por_aprobar', 'en_curso']).eq('empresa_id', empresaId)
+        if (errBorrador) fallos.push('marcar como aprobada la liquidacion enviada por el vendedor')
+      }
 
       // Sobrante de esta ruta ya decidido en Nómina: si la liquidación se corrigió,
       // se pone al día (o se quita si ya no hay sobrante). 11 dic: Camilo Maya

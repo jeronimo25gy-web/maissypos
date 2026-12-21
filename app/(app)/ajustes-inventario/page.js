@@ -181,6 +181,8 @@ export default function AjustesInventario() {
     if (g.devuelto) partes.push(`+ devuelto de rutas (${g.devuelto})`)
     if (g.despachado) partes.push(`− despachos (${g.despachado})`)
     if (g.salidas) partes.push(`− otras salidas (${g.salidas})`)
+    // Ajustes ya aprobados (conteos anteriores, correcciones): sin ellos la suma no cerraba.
+    if (g.ajustes) partes.push(`${g.ajustes > 0 ? '+' : '−'} ajustes aprobados (${Math.abs(g.ajustes)})`)
     return `Esperaba ${d.cantidad_sistema} = ${partes.join(' ')}. ${d.diferencia < 0 ? '' : ''}`
   }
 

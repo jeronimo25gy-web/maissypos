@@ -15,6 +15,9 @@ export async function GET(request) {
   let claims = {}
   try { claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) } catch { /* token sin datos */ }
   if (claims.sub !== user.id || claims.app_metadata?.gerencia !== true) return NextResponse.json({ error: 'Solo Gerencia' }, { status: 403 })
+  // La línea de WhatsApp es de Maissy Group: la Gerencia de otro cliente no la ve.
+  const dueno = process.env.WHATSAPP_CLIENTE_ID || 'b2f90bf8-5554-44d1-843f-293a6bd574da'
+  if (claims.app_metadata?.cliente_id !== dueno) return NextResponse.json({ error: 'Sin acceso' }, { status: 403 })
 
   const tk = process.env.WHATSAPP_ACCESS_TOKEN, telId = process.env.WHATSAPP_PHONE_NUMBER_ID
   const destinos = (process.env.WHATSAPP_ALERTA_DESTINO || '').split(',').map(d => d.trim()).filter(Boolean)

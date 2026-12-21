@@ -459,7 +459,8 @@ export default function Despacho() {
 
     const payloadEncab = {
       empresa_id: empresaId,
-      fecha,
+      // Agregar producto no cambia el día del despacho (separaría su liquidación).
+      ...(modoAgregar ? {} : { fecha }),
       ruta_id: rutaSeleccionada.id,
       vendedor_id: vendedorSeleccionado.id,
       estado: estadoGuardar,
