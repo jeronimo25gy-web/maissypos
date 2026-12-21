@@ -1634,15 +1634,15 @@ export default function Liquidacion() {
         ['Obsequios', totalObsequios(), '−', C.rojo],
         ['Consumo propio', totalConsumoPropio(), '−', C.rojo],
         ['Descuentos', totalDescuentos(), '−', C.rojo],
+        // Gastos y cruce se pagaron con la plata de la ruta: restan de lo que
+        // debe entregar, no se suman a lo que entregó.
+        ['Gastos', totalGastos(), '−', C.rojo],
+        ...(proveedorCruce() ? [['Cruce con proveedor', totalCruce(), '−', C.rojo]] : []),
+        // Las verificadas ya están en el banco: lo que queda es el efectivo.
+        ['Transf. verificadas', transfVerificadas(), '−', C.rojo],
       ].map(filaCuadre)}
-      <div className="flex justify-between gap-3 text-[14.5px] pt-1.5 mt-0.5" style={{ borderTop: `1px solid ${C.linea}` }}><b>Debe entregar</b><b className="tabular-nums">{$(totalAEntregar())}</b></div>
-      {[
-        ['Efectivo', parseFloat(efectivo || 0)],
-        ['Transf. verificadas', transfVerificadas()],
-        ['Gastos', totalGastos()],
-        ...(proveedorCruce() ? [['Cruce con proveedor', totalCruce()]] : []),
-      ].map(filaCuadre)}
-      <div className="flex justify-between gap-3 text-[14.5px] pt-1.5 mt-0.5" style={{ borderTop: `1px solid ${C.linea}` }}><b>Entregó</b><b className="tabular-nums">{$(totalEntregado())}</b></div>
+      <div className="flex justify-between gap-3 text-[14.5px] pt-1.5 mt-0.5" style={{ borderTop: `1px solid ${C.linea}` }}><b>Debe entregar en efectivo</b><b className="tabular-nums">{$(totalAEntregar() - totalGastos() - totalCruce() - transfVerificadas())}</b></div>
+      <div className="flex justify-between gap-3 text-[14.5px]"><b>Entregó en efectivo</b><b className="tabular-nums">{$(parseFloat(efectivo || 0))}</b></div>
       <div className="rounded-2xl px-3 py-2.5 mt-1 flex justify-between items-center gap-2" style={{ background: Math.abs(dif) < 1 ? C.verdeF : dif < 0 ? C.rojoF : C.ambarF }}>
         <span className="font-bold" style={{ color: Math.abs(dif) < 1 ? C.verde : dif < 0 ? C.rojo : C.ambar }}>Diferencia</span>
         <span className="font-extrabold text-[22px] tabular-nums" style={{ ...titulo, color: Math.abs(dif) < 1 ? C.verde : dif < 0 ? C.rojo : C.ambar }}>{Math.abs(dif) < 1 ? 'Cuadra' : conSigno(dif)}</span>

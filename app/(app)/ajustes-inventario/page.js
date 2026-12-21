@@ -257,9 +257,16 @@ export default function AjustesInventario() {
                   return (
                     <div key={d.id} className="py-3 flex flex-col gap-2" style={{ borderTop: `1px solid ${C.linea}` }}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="min-w-0"><b className="block leading-tight">{nombre(d.sku)}</b><span className="text-[13px]" style={{ color: C.gris }}>Contó {d.cantidad_fisica} · esperaba {d.cantidad_sistema}</span></span>
+                        <span className="min-w-0"><b className="block leading-tight">{nombre(d.sku)}</b><span className="text-[13px]" style={{ color: C.gris }}>Contó {d.cantidad_fisica} · esperaba {d.cantidad_sistema}{vista === 'historial' ? ` · quedó ${quedo(d)}` : ''}</span></span>
                         <span className="flex flex-wrap items-center gap-2 justify-end">
-                          {pill(`${falta ? 'Faltan' : 'Sobran'} ${Math.abs(d.diferencia)}${valor ? ` · ${$(valor)}` : ''}`, falta ? C.rojo : C.ambar, falta ? C.rojoF : C.ambarF)}
+                          {vista === 'pendientes' && pill(`${falta ? 'Faltan' : 'Sobran'} ${Math.abs(d.diferencia)}${valor ? ` · ${$(valor)}` : ''}`, falta ? C.rojo : C.ambar, falta ? C.rojoF : C.ambarF)}
+                          {vista === 'historial' && (() => {
+                            // Lo que de verdad se movió en el inventario con la decisión tomada.
+                            const mov = quedo(d) - d.cantidad_sistema
+                            const v = Math.abs(mov) * costo(d.sku, d)
+                            return mov === 0 ? pill('Sin ajuste', C.gris, C.suave)
+                              : pill(`${mov < 0 ? 'Salieron' : 'Entraron'} ${Math.abs(mov)}${v ? ` · ${mov < 0 ? '−' : '+'}${$(v)}` : ''}`, mov < 0 ? C.rojo : C.verde, mov < 0 ? C.rojoF : C.verdeF)
+                          })()}
                           {vista === 'pendientes' && !modo && <>
                             <button onClick={() => aprobarUna(d)} disabled={!!procesando} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold disabled:opacity-50" style={{ background: C.verdeF, color: C.verde }}>{procesando === d.id ? '…' : 'Aprobar'}</button>
                             {falta && empleados.length > 0 && <button onClick={() => { setAbierto({ id: d.id, modo: 'cargar' }); setCargo({ empleadoId: '', cantidad: String(Math.abs(d.diferencia)) }); setError('') }} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold" style={{ background: C.rojoF, color: C.rojo }}>Cargar a un empleado</button>}
