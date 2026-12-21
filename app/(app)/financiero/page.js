@@ -14,6 +14,7 @@ import EntreEmpresas from './EntreEmpresas'
 import Arqueo, { cargarArqueos, arqueoAlDia } from './Arqueo'
 import { cargarEmpresa, cargarResultado, cargarCaja, cargarFlujo, cargarMetas, moverPlata, guardarMeta, mesAnterior } from '@/lib/finanzas'
 import CampoFecha from '@/components/CampoFecha'
+import { tipoMovimiento } from '@/lib/tesoreria-tipos'
 import CampoMes from '@/components/CampoMes'
 
 // Finanzas: cuatro preguntas. ¿Cuánto ganamos? (resultado del mes con el
@@ -169,7 +170,7 @@ const cascadaDe = (r) => [
   { rotulo: 'Costo de lo vendido', valor: -r.costo.valor, tipo: 'resta' },
   { rotulo: 'Margen sobre la mercancía', valor: r.ventas - r.costo.valor, tipo: 'sub' },
   ...(r.cambios?.valor ? [{ rotulo: 'Cambios por calidad', valor: -r.cambios.valor, tipo: 'resta' }] : []),
-  ...(r.inventario && (r.inventario.faltante || r.inventario.sobrante) ? [{ rotulo: 'Diferencias de inventario', valor: -r.inventario.valor, tipo: 'resta' }] : []),
+  ...(r.inventario && (r.inventario.faltante || r.inventario.sobrante || r.inventario.valor) ? [{ rotulo: 'Diferencias de inventario', valor: -r.inventario.valor, tipo: 'resta' }] : []),
   ...(r.gastosRuta.length ? [{ rotulo: 'Gastos de ruta', valor: -r.gastosRuta.reduce((s, [, v]) => s + v, 0), tipo: 'resta' }] : []),
   ...(r.nomina ? [{ rotulo: 'Nómina', valor: -r.nomina, tipo: 'resta' }] : []),
   ...(r.planta.length ? [{ rotulo: 'Servicios y gastos de planta', valor: -r.planta.reduce((s, [, v]) => s + v, 0), tipo: 'resta' }] : []),
@@ -201,6 +202,8 @@ function Resultado({ res, resAnt }) {
   if (res.costo.incompleto) avisos.push(['ambar', 'El costo de lo vendido está incompleto: hay productos sin costo de compra o sin datos en Costos. El resultado real es un poco menor.'])
   if (!res.nominaPagos) avisos.push(['ambar', 'Este mes no hay pagos de nómina registrados; el resultado no la incluye.'])
   if (res.inventario && (res.inventario.faltante || res.inventario.sobrante)) avisos.push(['gris', `Diferencias de inventario: faltantes por ${$(res.inventario.faltante)} y sobrantes por ${$(res.inventario.sobrante)}, al costo${res.inventario.recuperado ? `; ${$(res.inventario.recuperado)} cargados a empleados se descuentan en nómina` : ''}. Son los ajustes aprobados al contar; no mueven caja.${res.inventario.incompleto ? ' Algunos productos no tienen costo y no se valoraron.' : ''}`])
+  if (res.obsequiosRuta || res.descuentosRuta) avisos.push(['gris', `Las ventas de rutas ya descuentan obsequios por ${$(res.obsequiosRuta)} y descuentos por ${$(res.descuentosRuta)}: salieron en la liquidación pero no se cobraron.`])
+  if (res.capitalObligaciones) avisos.push(['gris', `Pagos a capital de obligaciones en el mes: ${$(res.capitalObligaciones)}. Bajan la deuda y salen de caja, pero no son gasto; solo los intereses entran al resultado.`])
   if (res.cambios?.valor) avisos.push(['gris', `Cambios por calidad: ${res.cambios.undDesecho.toLocaleString('es-CO')} und a desecho por ${$(res.cambios.desecho)}${res.cambios.undReproceso ? ` y ${res.cambios.undReproceso.toLocaleString('es-CO')} und a reproceso por ${$(res.cambios.reproceso)} (costo de la bolsa)` : ''}. Valorados al costo de fabricación: maíz, conservante, aceite y bolsa.`])
 
   return (
@@ -245,6 +248,9 @@ function Resultado({ res, resAnt }) {
 
 function Caja({ caja, usuario, recargar }) {
   const [filtro, setFiltro] = useState('todas')
+  const [sentido, setSentido] = useState('todo')
+  const [tipoMov, setTipoMov] = useState('')
+  const [cuantos, setCuantos] = useState(60)
   const [mover, setMover] = useState(null)
   const [ocupado, setOcupado] = useState(false)
   const [arqueos, setArqueos] = useState(null)
@@ -253,7 +259,25 @@ function Caja({ caja, usuario, recargar }) {
   useEffect(() => { cargarArqueos().then(setArqueos).catch(() => setArqueos({ arqueos: [], empleados: [] })) }, [caja])
   if (!caja) return <p className="text-center py-16" style={{ color: C.gris }}>Cargando…</p>
   const nombre = (id) => caja.cuentas.find(c => c.id === id)?.nombre || 'Sin cuenta'
-  const movs = caja.movimientosMes.filter(m => filtro === 'todas' || (filtro === 'efectivo' ? caja.cuentas.find(c => c.id === m.cuenta_id)?.tipo === 'efectivo' : caja.cuentas.find(c => c.id === m.cuenta_id)?.tipo !== 'efectivo')).slice(0, 60)
+  // Movimientos del mes con filtros por cuenta, sentido y tipo. Las
+  // transferencias de ruta (decenas al día) se juntan en una línea por día y
+  // cuenta para que no tapen las salidas grandes (cuotas, nómina, proveedores).
+  const delFiltro = caja.movimientosMes.filter(m => (filtro === 'todas' || (filtro === 'efectivo' ? caja.cuentas.find(c => c.id === m.cuenta_id)?.tipo === 'efectivo' : caja.cuentas.find(c => c.id === m.cuenta_id)?.tipo !== 'efectivo'))
+    && (sentido === 'todo' || (sentido === 'entradas') === (m.tipo === 'entrada')))
+  const tiposMes = [...new Set(delFiltro.map(m => m.referencia_tipo || ''))].sort((a, b) => tipoMovimiento(a).localeCompare(tipoMovimiento(b)))
+  const filtrados = delFiltro.filter(m => !tipoMov || (m.referencia_tipo || '') === tipoMov)
+  const agrupados = []
+  const grupos = {}
+  filtrados.forEach(m => {
+    if (m.referencia_tipo !== 'transferencia_ruta') { agrupados.push(m); return }
+    const k = `${m.fecha}|${m.cuenta_id}|${m.tipo}`
+    if (!grupos[k]) { grupos[k] = { ...m, id: 'g' + k, monto: 0, n: 0 }; agrupados.push(grupos[k]) }
+    grupos[k].monto += Number(m.monto || 0); grupos[k].n += 1
+  })
+  agrupados.forEach(m => { if (m.n > 1) m.concepto = `${m.n} transferencias de ruta` })
+  const totalSale = filtrados.filter(m => m.tipo !== 'entrada').reduce((t, m) => t + Number(m.monto || 0), 0)
+  const totalEntra = filtrados.filter(m => m.tipo === 'entrada').reduce((t, m) => t + Number(m.monto || 0), 0)
+  const movs = agrupados.slice(0, cuantos)
   const guardar = async () => {
     const monto = leer(mover.monto)
     if (!mover.origen || !mover.destino || mover.origen === mover.destino || !(monto > 0)) { setMover({ ...mover, error: '' }); return }
@@ -287,14 +311,27 @@ function Caja({ caja, usuario, recargar }) {
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] items-start">
         <div className={tarjeta + ' flex flex-col gap-2'}>
           <div className="flex justify-between items-center gap-2 flex-wrap"><h3 className="text-[17px] font-extrabold" style={titulo}>Movimientos del mes</h3>
-            <div className="flex gap-2">{[['todas', 'Todas'], ['efectivo', 'Efectivo'], ['bancos', 'Bancos']].map(([id, n]) => <Chip key={id} sel={filtro === id} onClick={() => setFiltro(id)}>{n}</Chip>)}</div></div>
+            <div className="flex gap-2">{[['todas', 'Todas'], ['efectivo', 'Efectivo'], ['bancos', 'Bancos']].map(([id, n]) => <Chip key={id} sel={filtro === id} onClick={() => { setFiltro(id); setCuantos(60) }}>{n}</Chip>)}</div></div>
+          <div className="flex gap-2 flex-wrap items-center">
+            {[['todo', 'Todo'], ['salidas', 'Salidas'], ['entradas', 'Entradas']].map(([id, n]) => <Chip key={id} sel={sentido === id} onClick={() => { setSentido(id); setCuantos(60) }}>{n}</Chip>)}
+            <select value={tipoMov} onChange={e => { setTipoMov(e.target.value); setCuantos(60) }} aria-label="Tipo de movimiento" className="rounded-full min-h-[34px] px-3 text-[13px] font-bold bg-white border min-w-0" style={{ borderColor: C.linea, color: C.tinta }}>
+              <option value="">Todos los tipos</option>
+              {tiposMes.map(t => <option key={t} value={t}>{tipoMovimiento(t)}</option>)}
+            </select>
+          </div>
+          <div className="flex gap-4 flex-wrap text-[13px] tabular-nums" style={{ color: C.gris }}>
+            {sentido !== 'salidas' && <span>Entró <b style={{ color: C.verde }}>+{$(totalEntra)}</b></span>}
+            {sentido !== 'entradas' && <span>Salió <b style={{ color: C.rojo }}>−{$(totalSale)}</b></span>}
+            <span>{filtrados.length} {filtrados.length === 1 ? 'movimiento' : 'movimientos'}</span>
+          </div>
           {movs.length === 0 ? <p className="text-sm py-2" style={{ color: C.gris }}>Sin movimientos.</p> : movs.map(m => (
             <div key={m.id} className="grid gap-2.5 items-center py-2 border-t first:border-t-0 text-sm" style={{ borderColor: C.linea, gridTemplateColumns: '70px minmax(0,1fr) auto' }}>
               <span className="text-[12.5px]" style={{ color: C.gris }}>{new Date(m.fecha + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short' })}</span>
-              <span className="min-w-0"><b className="block truncate">{m.concepto || (m.tipo === 'entrada' ? 'Entrada' : 'Salida')}</b><span className="text-[12.5px]" style={{ color: C.gris }}>{nombre(m.cuenta_id)}{m.referencia_tipo === 'traslado' ? ' · traslado' : ''}</span></span>
+              <span className="min-w-0"><b className="block truncate">{m.concepto || (m.tipo === 'entrada' ? 'Entrada' : 'Salida')}</b><span className="text-[12.5px]" style={{ color: C.gris }}>{nombre(m.cuenta_id)} · {tipoMovimiento(m.referencia_tipo)}</span></span>
               <b className="tabular-nums" style={{ color: m.referencia_tipo === 'traslado' ? C.tinta : m.tipo === 'entrada' ? C.verde : C.rojo }}>{m.tipo === 'entrada' ? '+' : '−'}{$(m.monto)}</b>
             </div>
           ))}
+          {agrupados.length > cuantos && <button type="button" onClick={() => setCuantos(c => c + 60)} className="self-start rounded-lg min-h-[36px] px-3 text-[13px] font-bold" style={{ background: C.suave }}>Ver más ({agrupados.length - cuantos} restantes)</button>}
         </div>
         <div className="flex flex-col gap-3">
           <div className={tarjeta + ' flex flex-col gap-2.5'}>

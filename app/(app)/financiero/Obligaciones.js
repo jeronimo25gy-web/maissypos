@@ -1,7 +1,7 @@
 'use client'
 import { useState, useEffect, useCallback } from 'react'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
-import { TIPOS_OBLIGACION, cargarObligaciones, crearObligacion, editarObligacion, registrarPagoObligacion, proximaCuota, interesSugerido } from '@/lib/obligaciones'
+import { TIPOS_OBLIGACION, cargarObligaciones, crearObligacion, editarObligacion, registrarPagoObligacion, proximaCuota, interesSugerido, mesesSinPagar, mesDeCuota, esAbonoCapital, nombreMesCorto } from '@/lib/obligaciones'
 import CampoFecha from '@/components/CampoFecha'
 import InputDinero from '@/components/InputDinero'
 import { C, $, fechaCorta, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo } from '../gastos/ui'
@@ -27,7 +27,7 @@ export default function Obligaciones({ caja, usuario, recargar }) {
   const activas = lista.filter(o => o.estado === 'activa')
   const deuda = activas.reduce((s, o) => s + o.saldo, 0)
   const cuotasMes = activas.reduce((s, o) => s + Number(o.cuota || 0), 0)
-  const interesesMes = lista.flatMap(o => o.pagos).filter(p => p.fecha.slice(0, 7) === hoy.slice(0, 7)).reduce((s, p) => s + Number(p.intereses || 0), 0)
+  const interesesMes = lista.flatMap(o => o.pagos).filter(p => !esAbonoCapital(p) && mesDeCuota(p) === hoy.slice(0, 7)).reduce((s, p) => s + Number(p.intereses || 0), 0)
   const proximas = activas.map(o => ({ o, f: proximaCuota(o, hoy) })).filter(x => x.f).sort((a, b) => a.f.localeCompare(b.f))
   const siguiente = proximas[0]
 
@@ -55,7 +55,7 @@ export default function Obligaciones({ caja, usuario, recargar }) {
   const abrirEditar = (o) => { setPago(null); setForm({ id: o.id, tipo: o.tipo, entidad: o.entidad || '', descripcion: o.descripcion || '', saldo_inicial: String(o.saldo_inicial ?? ''), tasa_mensual: o.tasa_mensual ? String(o.tasa_mensual) : '', cuota: o.cuota ? String(o.cuota) : '', plazo_meses: o.plazo_meses ? String(o.plazo_meses) : '', fecha_inicio: o.fecha_inicio, dia_pago: o.dia_pago ? String(o.dia_pago) : '', cuentaId: '' }) }
   // Cuota (capital + intereses) o abono a capital; puede salir de varias cuentas.
   const cuotaSugerida = (o) => { const intereses = interesSugerido(o); const total = Number(o.cuota) || o.saldo + intereses; return { capital: String(Math.max(0, Math.min(total - intereses, o.saldo))), intereses: String(intereses) } }
-  const abrirPago = (o) => setPago({ o, abono: false, fecha: hoy, ...cuotaSugerida(o), partes: [{ cuentaId: '', valor: '' }] })
+  const abrirPago = (o) => setPago({ o, abono: false, fecha: hoy, periodo: mesesSinPagar(o, hoy)[0] || hoy.slice(0, 7), ...cuotaSugerida(o), partes: [{ cuentaId: '', valor: '' }] })
   const totalPago = pago ? num(pago.capital) + num(pago.intereses) : 0
   const repartido = pago ? pago.partes.reduce((s, x) => s + num(x.valor), 0) : 0
   const variasCuentas = (pago?.partes.length || 0) > 1
@@ -72,7 +72,7 @@ export default function Obligaciones({ caja, usuario, recargar }) {
     }
     setGuardando(true)
     try {
-      await registrarPagoObligacion(pago.o, { fecha: pago.fecha, capital, intereses, cuentas: cuentasPago, abono: pago.abono, usuario: usuario.nombre })
+      await registrarPagoObligacion(pago.o, { fecha: pago.fecha, capital, intereses, cuentas: cuentasPago, abono: pago.abono, periodo: pago.periodo, usuario: usuario.nombre })
       setPago(null)
       await cargar()
       recargar()
@@ -144,7 +144,14 @@ export default function Obligaciones({ caja, usuario, recargar }) {
                   <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
                     <Campo etiqueta={pago.abono ? 'Abono a capital' : 'Capital'}><InputDinero value={pago.capital} onChange={e => setPago({ ...pago, capital: e.target.value })} className={campo} style={campoEstilo} /></Campo>
                     {!pago.abono && <Campo etiqueta="Intereses"><InputDinero value={pago.intereses} onChange={e => setPago({ ...pago, intereses: e.target.value })} className={campo} style={campoEstilo} /></Campo>}
-                    <Campo etiqueta="Fecha"><CampoFecha value={pago.fecha} onChange={e => setPago({ ...pago, fecha: e.target.value })} className={campo} style={campoEstilo} /></Campo>
+                    <Campo etiqueta="Fecha"><CampoFecha value={pago.fecha} onChange={e => { const fecha = e.target.value; const sin = fecha ? mesesSinPagar(o, fecha) : []; setPago({ ...pago, fecha, periodo: sin.includes(pago.periodo) ? pago.periodo : (sin[0] || pago.periodo) }) }} className={campo} style={campoEstilo} /></Campo>
+                    {!pago.abono && (
+                      <Campo etiqueta="Cuota de">
+                        <select value={pago.periodo} onChange={e => setPago({ ...pago, periodo: e.target.value })} className={campo} style={campoEstilo}>
+                          {[...new Set([...mesesSinPagar(o, pago.fecha || hoy), pago.periodo])].sort().map(m => <option key={m} value={m}>{nombreMesCorto(m)}</option>)}
+                        </select>
+                      </Campo>
+                    )}
                   </div>
                   <div className="flex flex-col gap-2">
                     <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>{variasCuentas ? 'Sale de estas cuentas' : 'Sale de la cuenta'}</span>

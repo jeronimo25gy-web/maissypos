@@ -5,7 +5,8 @@ import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { moverPlata } from '@/lib/finanzas'
 import { registrarGasto, registrarSeguridadSocial, nombreMes, mesAnterior } from '@/lib/salidas'
-import { registrarPagoObligacion, interesSugerido } from '@/lib/obligaciones'
+import { registrarPagoObligacion, interesSugerido, mesesSinPagar, nombreMesCorto } from '@/lib/obligaciones'
+import { TIPO_MOVIMIENTO } from '@/lib/tesoreria-tipos'
 import { CLASIFICACION } from '@/lib/gastos'
 import InputDinero from '@/components/InputDinero'
 import CampoFecha from '@/components/CampoFecha'
@@ -18,11 +19,7 @@ import CampoMes from '@/components/CampoMes'
 // anterior, lo que entró, lo que salió, cuánto debería haber y el conteo.
 const BILLETES = [100000, 50000, 20000, 10000, 5000, 2000]
 const MONEDAS = [1000, 500, 200, 100, 50]
-const TIPO = {
-  gasto: 'Gasto', abono_proveedor: 'Pago a proveedor', nomina: 'Nómina', obligacion_pago: 'Cuota de obligación', seguridad_social: 'Seguridad social', prestamo_empleado: 'Préstamo a empleado',
-  interempresa: 'Entre empresas', base_despacho: 'Base de ruta', traslado: 'Traslado', ajuste: 'Ajuste', arqueo: 'Arqueo', retiro_socios: 'Retiro de socio',
-  liquidacion: 'Liquidación de ruta', transferencia_ruta: 'Transferencia de ruta', venta: 'Venta de mostrador', abono_cartera: 'Abono de cartera',
-}
+const TIPO = TIPO_MOVIMIENTO
 const sumarDias = (f, n) => { const d = new Date(f + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA') }
 const fechaLarga = (f) => new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long' })
 const hora = (t) => t ? new Date(t).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' }) : ''
@@ -289,7 +286,7 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
         const capital = num(f.capital), intereses = num(f.intereses)
         if (capital > oblSel.saldo + 0.5) throw new Error(`El capital no puede pasar del saldo de ${$(oblSel.saldo)}.`)
         await registrarPagoObligacion(oblSel, { fecha, capital, intereses, cuentaId: cuenta.id, usuario: usuario.nombre })
-        await onListo(`Cuota de ${oblSel.entidad} registrada: ${$(valor)} (capital ${$(capital)}, intereses ${$(intereses)}).`)
+        await onListo(`Cuota de ${nombreMesCorto(mesesSinPagar(oblSel, fecha)[0] || fecha.slice(0, 7))} de ${oblSel.entidad} registrada: ${$(valor)} (capital ${$(capital)}, intereses ${$(intereses)}).`)
       } else if (tipo === 'seguridad') {
         if (!/^\d{4}-\d{2}$/.test(f.periodo)) throw new Error('Escoja el mes que cubre la planilla.')
         await registrarSeguridadSocial({ periodo: f.periodo, fecha, valor, cuentaId: cuenta.id, planilla: f.planilla.trim(), notas: f.nota.trim(), usuario: usuario.nombre })
@@ -400,7 +397,7 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
       </div>
       {tipo === 'gasto' && creandoCat && <NuevaCategoria cats={datos.cats} produce={datos.produce} onCancelar={() => setCreandoCat(false)} onCreada={async (n) => { setCreandoCat(false); setF(x => ({ ...x, categoria: n })); await onRecargar() }} />}
       {tipo === 'gasto' && catSel && <span className="text-[13px]" style={{ color: C.gris }}>{catSel.tipo_costo ? `${CLASIFICACION[catSel.tipo_costo]?.nombre}: ${CLASIFICACION[catSel.tipo_costo]?.nota.toLowerCase()}` : 'Categoría sin clasificar: clasifíquela en Gastos, Categorías'}</span>}
-      {tipo === 'cuota' && oblSel && <span className="text-[13px]" style={{ color: C.gris }}>Total {$(valor)} · solo los intereses son gasto; el capital baja la deuda a {$(Math.max(0, oblSel.saldo - num(f.capital)))}</span>}
+      {tipo === 'cuota' && oblSel && <span className="text-[13px]" style={{ color: C.gris }}>Cuota de {nombreMesCorto(mesesSinPagar(oblSel, fecha)[0] || fecha.slice(0, 7))} · total {$(valor)} · solo los intereses son gasto; el capital baja la deuda a {$(Math.max(0, oblSel.saldo - num(f.capital)))}</span>}
       {tipo === 'seguridad' && <span className="text-[13px]" style={{ color: C.gris }}>{pilaPagada.length ? `Ya se registró ${$(pilaPagada.reduce((s, x) => s + Number(x.valor || 0), 0))} de ${nombreMes(f.periodo)}` : datos.salidas?.pila.estimado ? `Según la nómina, cerca de ${$(datos.salidas.pila.estimado)}` : ''}{(pilaPagada.length || datos.salidas?.pila.estimado) ? ' · ' : ''}No es gasto: ya está en el costo de la nómina</span>}
       {otra && <span className="text-[13px]" style={{ color: C.gris }}>{otra.saldo > 0 ? `Hoy se le debe a ${otra.nombre} ${$(otra.saldo)}` : otra.saldo < 0 ? `${otra.nombre} debe ${$(-otra.saldo)} a esta empresa` : `Cuenta con ${otra.nombre} en cero`}</span>}
       {tipo === 'proveedor' && provSel && <span className="text-[13px]" style={{ color: C.gris }}>{provSel.saldo > 0 ? `Saldo por pagar: ${$(provSel.saldo)}` : 'Sin saldo por pagar'}</span>}
