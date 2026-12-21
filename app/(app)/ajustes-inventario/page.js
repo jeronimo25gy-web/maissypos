@@ -43,6 +43,7 @@ export default function AjustesInventario() {
   const [cargos, setCargos] = useState({}) // divergencia_id -> [cargo]
   const [cargo, setCargo] = useState({ empleadoId: '', cantidad: '' })
   const [anulando, setAnulando] = useState(null) // { id, motivo }
+  const [reajuste, setReajuste] = useState(null) // { id, cantidad, motivo }: Gerencia corrige uno ya resuelto
   const router = useRouter()
 
   useEffect(() => {
@@ -139,6 +140,20 @@ export default function AjustesInventario() {
     const { error: e } = await supabase.rpc('anular_cargo_empleado', { p_cargo_id: anulando.id, p_motivo: anulando.motivo.trim(), p_usuario: usuario.nombre })
     if (e) setError('No se pudo anular: ' + e.message)
     setProcesando(null); setAnulando(null); cargar()
+  }
+  // Lo que quedó en bodega con la decisión tomada: aprobado = lo contado (o lo
+  // corregido); rechazado = lo que esperaba el sistema.
+  const quedo = (d) => d.estado === 'aprobado' ? (d.cantidad_corregida ?? d.cantidad_fisica) : d.cantidad_sistema
+  const confirmarReajuste = async (d) => {
+    const real = parseFloat(reajuste.cantidad)
+    if (isNaN(real) || real < 0) { setError('Escriba la cantidad real.'); return }
+    if (d.estado === 'aprobado' && real === quedo(d)) { setError(`Ya quedó en ${real}.`); return }
+    if (!reajuste.motivo.trim()) { setError('Escriba el motivo de la corrección.'); return }
+    setProcesando(d.id); setError('')
+    const { error: e } = await supabase.rpc('corregir_divergencia_inventario', { p_divergencia_id: d.id, p_cantidad_real: real, p_motivo: reajuste.motivo.trim() })
+    if (e) { setError('No se pudo corregir: ' + e.message); setProcesando(null); return }
+    setAuditPor(prev => { const n = { ...prev }; delete n[d.id]; return n })
+    setProcesando(null); setReajuste(null); cargar()
   }
   const grupoEntero = async (lista, accion, motivo) => {
     setProcesando('grupo'); setError('')
@@ -252,11 +267,38 @@ export default function AjustesInventario() {
                             <button onClick={() => { setAbierto({ id: d.id, modo: 'rechazar' }); setNota('') }} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold" style={{ background: C.suave }}>Rechazar</button>
                           </>}
                           {vista === 'historial' && (d.estado === 'aprobado' ? pill('Aprobado', C.verde, C.verdeF) : pill('Rechazado', C.gris, C.suave))}
+                          {vista === 'historial' && puedeAnular(usuario) && reajuste?.id !== d.id && !(cargos[d.id] || []).some(c => c.estado !== 'anulado') && (
+                            <button onClick={() => { setReajuste({ id: d.id, cantidad: String(quedo(d)), motivo: '' }); setError('') }} className="px-3 min-h-[36px] rounded-xl text-[13px] font-bold" style={{ background: C.suave }}>Corregir</button>
+                          )}
                         </span>
                       </div>
                       {texto && <p className="text-[12.5px] rounded-xl px-3 py-2" style={{ background: C.fondo, color: C.gris }}>{texto}</p>}
                       {vista === 'historial' && d.cantidad_corregida != null && d.cantidad_corregida !== d.cantidad_fisica && <p className="text-[12.5px]" style={{ color: C.verde }}>Se corrigió a {d.cantidad_corregida}{d.motivo_ajuste ? ` · ${d.motivo_ajuste}` : ''}</p>}
                       {vista === 'historial' && d.motivo_rechazo && <p className="text-[12.5px]" style={{ color: C.gris }}>Motivo: {d.motivo_rechazo}</p>}
+                      {reajuste?.id === d.id && (() => {
+                        const real = parseFloat(reajuste.cantidad)
+                        const mueve = isNaN(real) ? 0 : real - quedo(d)
+                        return (
+                          <div className="rounded-2xl p-3 flex flex-col gap-2" style={{ background: C.fondo }}>
+                            <p className="text-[12.5px]" style={{ color: C.gris }}>Quedó en {quedo(d)}{d.estado === 'rechazado' ? ' (rechazado)' : ''}. Escriba la cantidad que realmente había en bodega ese día.</p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {[...new Set([d.cantidad_sistema, d.cantidad_fisica])].map(v => (
+                                <button key={v} onClick={() => setReajuste(r => ({ ...r, cantidad: String(v) }))} className="px-3 min-h-[36px] rounded-full text-[13px] font-bold border"
+                                  style={parseFloat(reajuste.cantidad) === v ? { background: C.tinta, color: '#fff', borderColor: C.tinta } : { background: '#fff', borderColor: C.linea }}>{v === d.cantidad_sistema ? `Lo esperado (${v})` : `Lo contado (${v})`}</button>
+                              ))}
+                            </div>
+                            <label className="text-[12.5px] font-bold" style={{ color: C.gris }}>Cantidad real
+                              <input type="number" min="0" step="any" value={reajuste.cantidad} onChange={e => setReajuste(r => ({ ...r, cantidad: e.target.value }))} className={campo + ' font-bold mt-1'} style={{ borderColor: C.linea }} />
+                            </label>
+                            <input value={reajuste.motivo} onChange={e => setReajuste(r => ({ ...r, motivo: e.target.value }))} placeholder="Motivo de la corrección (obligatorio)" className={campo} style={{ borderColor: C.linea }} />
+                            {mueve !== 0 && <p className="text-[12.5px] font-bold" style={{ color: C.tinta }}>{mueve > 0 ? 'Entran' : 'Salen'} {Math.abs(mueve)} del inventario{costo(d.sku, d) ? ` · ${$(Math.abs(mueve) * costo(d.sku, d))}` : ''}</p>}
+                            <div className="flex gap-2">
+                              <button onClick={() => setReajuste(null)} className="flex-1 min-h-[42px] rounded-xl font-bold bg-white">Cancelar</button>
+                              <button onClick={() => confirmarReajuste(d)} disabled={procesando === d.id} className="flex-1 min-h-[42px] rounded-xl font-bold text-white disabled:opacity-50" style={{ background: C.tinta }}>{procesando === d.id ? 'Guardando…' : 'Guardar corrección'}</button>
+                            </div>
+                          </div>
+                        )
+                      })()}
                       {modo === 'corregir' && (
                         <div className="rounded-2xl p-3 flex flex-col gap-2" style={{ background: C.fondo }}>
                           <label className="text-[12.5px] font-bold" style={{ color: C.gris }}>Cantidad real que queda en bodega
