@@ -616,7 +616,7 @@ export default function Cambios() {
     const hoy = obtenerFechaActual()
     const inicioMes = hoy.slice(0, 7) + '-01'
     const { data } = await supabase.from('novedades').select('proveedor_id, valor, cantidad, tipo, motivo, proveedores(nombre)')
-      .eq('empresa_id', getEmpresaId()).gte('fecha', inicioMes).lte('fecha', hoy)
+      .eq('anulado', false).eq('empresa_id', getEmpresaId()).gte('fecha', inicioMes).lte('fecha', hoy)
     const porProveedor = {}
     const porMotivo = {}
     let perdidas = 0
@@ -1031,7 +1031,7 @@ export default function Cambios() {
                     <div key={n.id} className="py-2.5 flex flex-col" style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
                     <div data-fila className="flex justify-between gap-3 text-[14px]">
                       <span className="min-w-0">
-                        <b>{getProducto(n.sku)?.nombre || n.sku}</b> · {n.cantidad} und
+                        <b>{getProducto(n.sku)?.nombre || n.sku}</b> · {n.anulado ? <b style={{ color: C.rojo }}>Anulado</b> : `${n.cantidad} und`}
                         <span className="block text-[12.5px]" style={{ color: C.gris }}>
                           {fechaCorta(n.fecha)} · {nombreTipo(n.tipo)} · {n.momento === 'en_bodega' ? 'en bodega' : 'en ruta'}{n.destino ? (n.destino === 'reproceso' ? ' · reproceso' : ' · desecho') : ''}{n.vendedores?.nombre ? ` · ${n.vendedores.nombre}` : ''}{n.nombre_cliente ? ` · ${n.nombre_cliente}` : ''}{n.proveedores?.nombre ? ` · ${n.proveedores.nombre}` : ''}{n.motivo ? ` · ${n.motivo}` : ''}
                         </span>
@@ -1049,7 +1049,7 @@ export default function Cambios() {
                     </div>
                     {(correccionesCambio[n.id] || []).map(c => (
                       <span key={c.id} className="text-[12px] mt-1" style={{ color: C.gris }}>
-                        <b style={{ color: C.tinta }}>Corregido</b> {new Date(c.created_at).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · {c.usuario} · {c.motivo}: {c.antes?.resumen} → {c.despues?.resumen}
+                        <b style={{ color: C.tinta }}>{c.despues?.anulado ? 'Anulado' : 'Corregido'}</b> {new Date(c.created_at).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · {c.usuario} · {c.motivo}: {c.antes?.resumen}{c.despues?.anulado ? '' : ` → ${c.despues?.resumen}`}
                       </span>
                     ))}
                     {corrigiendo === n.id && (

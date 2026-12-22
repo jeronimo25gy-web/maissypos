@@ -44,7 +44,7 @@ export default function EstadoCuentaProveedor({ proveedor, usuario, nombreSku = 
       const [cmp, abs, dsc, fac, cts, emps] = await Promise.all([
         paginado(() => supabase.from('compras_encab').select('id, fecha, total, estado, estado_pago, cuenta_pago_id, created_at').eq('proveedor_id', proveedor.id).in('estado', ['confirmada', 'pagada']).eq('empresa_id', emp)),
         paginado(() => supabase.from('abonos_proveedores').select('id, fecha, valor, nota, despacho_id, cuenta_id, pagado_por_empresa_id, registrado_por, created_at, cuentas(nombre)').eq('proveedor_id', proveedor.id).eq('empresa_id', emp)),
-        paginado(() => supabase.from('novedades').select('id, fecha, sku, cantidad, valor, motivo, created_at').eq('proveedor_id', proveedor.id).eq('tipo', 'descuenta_proveedor').eq('empresa_id', emp)),
+        paginado(() => supabase.from('novedades').select('id, fecha, sku, cantidad, valor, motivo, created_at').eq('proveedor_id', proveedor.id).eq('tipo', 'descuenta_proveedor').eq('anulado', false).eq('empresa_id', emp)),
         supabase.from('facturas_proveedores').select('total_pendiente').eq('proveedor_id', proveedor.id).eq('estado', 'pendiente').eq('empresa_id', emp),
         supabase.from('cuentas').select('id, nombre').eq('empresa_id', emp),
         supabase.from('empresas').select('id, nombre, logo_url'),

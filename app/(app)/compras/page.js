@@ -453,7 +453,7 @@ export default function Compras() {
     }
     if (forzar || !cxpDescuentos[proveedorId]) {
       const { data: descuentos } = await supabase.from('novedades').select('id, fecha, sku, cantidad, valor, motivo, created_at')
-        .eq('proveedor_id', proveedorId).eq('tipo', 'descuenta_proveedor').eq('empresa_id', getEmpresaId())
+        .eq('proveedor_id', proveedorId).eq('tipo', 'descuenta_proveedor').eq('anulado', false).eq('empresa_id', getEmpresaId())
         .order('fecha', { ascending: false })
       setCxpDescuentos(prev => ({ ...prev, [proveedorId]: descuentos || [] }))
     }

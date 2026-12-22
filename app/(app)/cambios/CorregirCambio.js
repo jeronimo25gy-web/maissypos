@@ -8,6 +8,7 @@ import InputDinero from '@/components/InputDinero'
 // por reponer, cantidad, proveedor y valor. Se deshace lo que hizo el registro
 // original (inventario, saldo del proveedor, gasto de pérdida) y se aplica lo
 // nuevo; la diferencia queda con su motivo, quién y cuándo en Correcciones.
+// Un cambio registrado por error se anula (rpc anular_cambio): queda en 0.
 const C = { tinta: '#1C1B19', gris: '#5A5750', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)' }
 const campo = 'w-full min-h-[42px] rounded-xl px-3 text-[14.5px] bg-white border-[1.5px] outline-none'
 const $ = (n) => (n < 0 ? '−' : '') + '$' + Math.abs(Math.round(n || 0)).toLocaleString('es-CO')
@@ -16,7 +17,8 @@ const num = (t) => Number(String(t ?? '').replace(',', '.')) || 0
 // "mano_a_mano_reponer" es mano a mano que el proveedor debe reponer (Distri).
 const claseDe = (n) => n.tipo === 'mano_a_mano' && n.pendiente_reponer ? 'mano_a_mano_reponer' : n.tipo
 export const NOMBRE_CLASE = { mano_a_mano: 'Mano a mano', mano_a_mano_reponer: 'Mano a mano · pendiente por reponer', descuenta_proveedor: 'Descuenta al proveedor', perdida_negocio: 'Pérdida del negocio' }
-export const corregible = (n) => ['mano_a_mano', 'descuenta_proveedor', 'perdida_negocio'].includes(n.tipo) && !n.repuesto_at
+export const corregible = (n) => ['mano_a_mano', 'descuenta_proveedor', 'perdida_negocio'].includes(n.tipo) && !n.repuesto_at && !n.anulado
+const deLiquidacion = (n) => n.de_liquidacion || n.motivo === 'Reportado en liquidacion del kiosco'
 
 // Lo que un cambio le hizo a inventario, proveedor y gastos.
 function efectos(n, fabricante) {
@@ -39,6 +41,7 @@ export default function CorregirCambio({ n, producto, proveedores, fabricante, c
   const [motivo, setMotivo] = useState('')
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
+  const [anulando, setAnulando] = useState(false)
 
   const clases = fabricante ? ['mano_a_mano', 'perdida_negocio'] : ['mano_a_mano', 'mano_a_mano_reponer', 'descuenta_proveedor', 'perdida_negocio']
   const tipo = clase === 'mano_a_mano_reponer' ? 'mano_a_mano' : clase
@@ -59,7 +62,7 @@ export default function CorregirCambio({ n, producto, proveedores, fabricante, c
 
   const guardar = async () => {
     if (!cambia) { setError('No hay cambios.'); return }
-    if (!(cant > 0)) { setError('Revise la cantidad.'); return }
+    if (!(cant > 0)) { setError(deLiquidacion(n) ? 'La cantidad debe ser mayor que 0.' : 'Para dejarlo en 0 use Anular cambio.'); return }
     if (pideProveedor && !proveedorId) { setError('Escoja el proveedor.'); return }
     if (pideValor && !(valorNuevo > 0)) { setError('Escriba el valor.'); return }
     if (!motivo.trim()) { setError('Escriba el motivo de la corrección.'); return }
@@ -136,6 +139,40 @@ export default function CorregirCambio({ n, producto, proveedores, fabricante, c
     setGuardando(false)
   }
 
+  // Anular: la base deshace todo junto (bodega, proveedor, gasto) y deja la fila en 0.
+  const anular = async () => {
+    if (motivo.trim().length < 5) { setError('Escriba el motivo de la anulación.'); return }
+    setGuardando(true); setError('')
+    const { data, error: e } = await supabase.rpc('anular_cambio', { p_novedad: n.id, p_motivo: motivo.trim() })
+    setGuardando(false)
+    if (e) { setError('No se pudo anular: ' + e.message); return }
+    if (data?.avisos?.length) alert('El cambio quedó anulado. Revise: ' + data.avisos.join('; ') + '.')
+    onListo()
+  }
+
+  if (anulando) {
+    const e = efectos(n, fabricante)
+    const vuelve = [
+      e.inv > 0 && `Vuelven ${e.inv} und a bodega`,
+      e.descuento?.valor > 0 && `Se le vuelven a deber ${$(e.descuento.valor)} a ${nombreProv(e.descuento.proveedorId)}`,
+      e.gasto > 0 && `Se anula el gasto de pérdida de ${$(e.gasto)}`,
+      n.pendiente_reponer && 'Deja de estar por reponer',
+    ].filter(Boolean)
+    return (
+      <section className="rounded-2xl p-3 flex flex-col gap-2.5 bg-white mt-2" style={{ boxShadow: `inset 0 0 0 1.5px ${C.linea}` }} aria-label="Anular cambio">
+        <b className="text-[15px]">Anular cambio</b>
+        <span className="text-[13.5px]">{producto?.nombre || n.sku} · {resumen(n)}</span>
+        {vuelve.length > 0 && <ul className="text-[13.5px] flex flex-col gap-0.5" style={{ color: C.gris }}>{vuelve.map(t => <li key={t}>{t}</li>)}</ul>}
+        <input value={motivo} onChange={x => setMotivo(x.target.value)} placeholder="Motivo de la anulación" aria-label="Motivo de la anulación" className={campo} style={{ borderColor: C.linea, color: C.tinta }} />
+        {error && <b className="text-[13px]" style={{ color: C.rojo }}>{error}</b>}
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => { setAnulando(false); setError('') }} disabled={guardando} className="min-h-[42px] rounded-xl font-bold" style={{ background: C.suave, color: C.tinta }}>Volver</button>
+          <button type="button" onClick={anular} disabled={guardando} className="min-h-[42px] rounded-xl font-bold text-white disabled:opacity-40" style={{ background: 'var(--primario)' }}>{guardando ? 'Anulando…' : 'Anular cambio'}</button>
+        </div>
+      </section>
+    )
+  }
+
   return (
     <section className="rounded-2xl p-3 flex flex-col gap-2.5 bg-white mt-2" style={{ boxShadow: `inset 0 0 0 1.5px ${C.linea}` }} aria-label="Corregir cambio">
       <div className="flex justify-between gap-2 items-center">
@@ -173,6 +210,7 @@ export default function CorregirCambio({ n, producto, proveedores, fabricante, c
       {cambia && <span className="text-[12.5px]" style={{ color: C.gris }}>{resumen(n)} → <b style={{ color: C.tinta }}>{resumen(nuevo)}</b></span>}
       {error && <b className="text-[13px]" style={{ color: C.rojo }}>{error}</b>}
       <button type="button" onClick={guardar} disabled={guardando || !cambia} className="min-h-[42px] rounded-xl font-bold text-white disabled:opacity-40" style={{ background: 'var(--primario)' }}>{guardando ? 'Guardando…' : 'Guardar corrección'}</button>
+      {!deLiquidacion(n) && n.revisado && !n.origen_id && <button type="button" onClick={() => { setAnulando(true); setError('') }} disabled={guardando} className="min-h-[42px] rounded-xl font-bold bg-white" style={{ color: C.rojo, boxShadow: `inset 0 0 0 1.5px ${C.linea}` }}>Anular cambio</button>}
     </section>
   )
 }
