@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { calcularStockPorSku } from '@/lib/inventario-helpers'
+import { faltantesDeBodega, avisoStock } from '@/lib/control-existencias'
 import { PageHeader } from '@/components/ui'
 import { GraficaHorizontal } from '@/components/Graficas'
 import InputDinero from '@/components/InputDinero'
@@ -41,6 +42,8 @@ export default function Cambios() {
   const [momento, setMomento] = useState('en_ruta')
   const [quienRegistra, setQuienRegistra] = useState('admin')
   const [items, setItems] = useState([itemVacio()])
+  const [controlaStock, setControlaStock] = useState(true)
+  const [stockBodega, setStockBodega] = useState(null) // para mostrar cuánto hay al escoger el producto
   const [guardando, setGuardando] = useState(false)
   const [guardado, setGuardado] = useState(false)
   const [vista, setVista] = useState('nuevo')
@@ -89,6 +92,7 @@ export default function Cambios() {
     if (!['admin', 'auxiliar', 'vendedor'].includes(parsed.rol)) { router.push('/despacho'); return }
     setUsuario(parsed)
     cargarProductos()
+    if (parsed.rol !== 'vendedor') cargarStock()
     cargarProveedores()
     cargarPendientes()
     cargarPorReponer()
@@ -125,6 +129,8 @@ export default function Cambios() {
     if (data) { setVendedorPropio(data); setVendedorId(data.id) }
   }
 
+  const cargarStock = () => calcularStockPorSku().then(setStockBodega).catch(() => setStockBodega(null))
+
   const cargarProductos = async () => {
     const { data } = await supabase.from('productos').select('sku, nombre, precio_venta, costo_compra, proveedor_id').eq('estado', true).eq('empresa_id', getEmpresaId()).order('nombre')
     if (data) setProductos(data)
@@ -136,8 +142,9 @@ export default function Cambios() {
   }
 
   const cargarConfigEmpresa = async () => {
-    const { data } = await supabase.from('empresas').select('cambios_incluye_proveedor').eq('id', getEmpresaId()).maybeSingle()
+    const { data } = await supabase.from('empresas').select('cambios_incluye_proveedor, controla_existencias').eq('id', getEmpresaId()).maybeSingle()
     setIncluyeProveedor(data?.cambios_incluye_proveedor ?? true)
+    setControlaStock(data?.controla_existencias !== false)
   }
 
   // Si la empresa no tiene ningun motivo cargado (hoy: solo Arepas Maissy),
@@ -177,19 +184,24 @@ export default function Cambios() {
     return t.desc
   }
 
+  // Si lo que se está registrando sale de bodega, se muestra cuánto hay.
+  const saleDeBodega = usuario?.rol !== 'vendedor' && (afectaInventario(tipo) || (tipo === 'mano_a_mano' && incluyeProveedor && pendienteReponer && momento === 'en_bodega'))
+  const ctxStock = { stock: stockBodega, produce: esFabricante, controla: controlaStock, nombre: (sku) => getProducto(sku)?.nombre || sku }
+  const faltaStock = saleDeBodega ? faltantesDeBodega(items.filter(it => it.sku).map(it => ({ sku: it.sku, cantidad: parseFloat(it.cantidad) || 0 })), ctxStock) : []
+
   // Confirma con quien registra si alguna salida va a dejar el stock en
   // negativo segun el ultimo conteo -- no bloquea, solo avisa.
   const confirmarSiDejaNegativo = async (consumoPorSku) => {
-    if (Object.keys(consumoPorSku).length === 0) return true
+    if (Object.keys(consumoPorSku).length === 0 || !controlaStock) return true
     const stockPorSku = await calcularStockPorSku()
     const faltantes = Object.entries(consumoPorSku)
       .map(([sku, consumo]) => ({ sku, consumo, stock: stockPorSku[sku]?.stockActual }))
       .filter(f => f.stock !== undefined && f.consumo > f.stock)
     if (faltantes.length === 0) return true
     return confirm(
-      'Este cambio va a dejar en negativo el stock (segun el ultimo conteo):\n' +
-      faltantes.map(f => `${getProducto(f.sku)?.nombre || f.sku}: disponible ${f.stock}, se va a descontar ${f.consumo}`).join('\n') +
-      '\n\n¿Registrar de todas formas?'
+      'Stock insuficiente en bodega. Este registro dejaría el inventario en negativo:\n' +
+      faltantes.map(f => `${getProducto(f.sku)?.nombre || f.sku}: disponible ${Math.max(0, f.stock)}, solicitado ${f.consumo}`).join('\n') +
+      '\n\n¿Confirma el registro?'
     )
   }
 
@@ -201,6 +213,7 @@ export default function Cambios() {
   }
   const nuevoCambio = () => {
     setItems([itemVacio()])
+    cargarStock()
     setPendienteReponer(false)
   }
 
@@ -831,6 +844,7 @@ export default function Cambios() {
                 {items.map((it, i) => {
                   const p = getProducto(it.sku)
                   const n = parseFloat(it.cantidad) || 0
+                  const av = p && saleDeBodega ? avisoStock(it.sku, ctxStock, faltaStock) : { texto: '' }
                   return (
                     <div key={i} className="py-2.5 flex flex-col gap-2" style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
                       <div className="flex gap-2 items-center">
@@ -846,6 +860,7 @@ export default function Cambios() {
                         </div>
                         {items.length > 1 && <button type="button" onClick={() => quitarItem(i)} className="w-9 h-10 rounded-xl text-lg font-bold" style={{ background: C.suave }} aria-label="Quitar">×</button>}
                       </div>
+                      {av.texto && <span className="text-[12.5px]" style={{ color: av.falta ? C.rojo : C.gris, fontWeight: av.falta ? 700 : 400 }}>{av.texto}</span>}
                       {p && (tipo === 'descuenta_proveedor' || (tipo === 'mano_a_mano' && incluyeProveedor && pendienteReponer)) && (
                         <select value={it.proveedorId} onChange={e => actualizarItem(i, 'proveedorId', e.target.value)} className={campo} style={{ borderColor: C.linea }} aria-label="Proveedor">
                           <option value="">{tipo === 'mano_a_mano' ? '¿Quién lo repone?' : '¿Qué proveedor?'}</option>

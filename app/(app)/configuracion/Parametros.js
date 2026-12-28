@@ -33,7 +33,7 @@ export default function Parametros() {
       supabase.from('configuracion').select('parametro, valor').eq('empresa_id', id).not('parametro', 'like', 'base_despacho_%'),
       supabase.from('rutas').select('id, nombre, tipo').eq('empresa_id', id).eq('estado', true).order('nombre'),
       supabase.from('categorias_gasto').select('id, nombre, estado').eq('empresa_id', id).eq('tipo', 'ruta').order('nombre'),
-      supabase.from('empresas').select('id, modelos, alertar_cambio_precio_compra, cambios_incluye_proveedor').eq('id', id).maybeSingle(),
+      supabase.from('empresas').select('id, modelos, alertar_cambio_precio_compra, cambios_incluye_proveedor, controla_existencias').eq('id', id).maybeSingle(),
     ])
     const valores = Object.fromEntries((conf || []).map(c => [c.parametro, c.valor]))
     setD({ rutas: rutas || [], cats: cats || [], emp })
@@ -124,7 +124,7 @@ export default function Parametros() {
 
       <Tarjeta>
         <H2>Alertas y reglas</H2>
-        {[['alertar_cambio_precio_compra', 'Avisar cambio de precio en Compras', 'Cuando un proveedor cobra distinto a la última compra'], ['cambios_incluye_proveedor', 'Cambios: opción "Descuenta al proveedor"', 'Productos dañados que el proveedor repone o descuenta']].map(([k, t, n], i) => (
+        {[['controla_existencias', 'Controlar existencias al vender', 'Muestra lo disponible y detiene ventas sin existencias. Desactivar si la empresa no registra su inventario en el sistema'], ['alertar_cambio_precio_compra', 'Avisar cambio de precio en Compras', 'Cuando un proveedor cobra distinto a la última compra'], ['cambios_incluye_proveedor', 'Cambios: opción "Descuenta al proveedor"', 'Productos dañados que el proveedor repone o descuenta']].map(([k, t, n], i) => (
           <div key={k} className="grid gap-2.5 items-center pt-2.5" style={{ gridTemplateColumns: 'minmax(0,1fr) auto', borderTop: i ? `1px solid ${C.linea}` : 0 }}>
             <span className="min-w-0"><b>{t}</b><span className="block text-[13px]" style={{ color: C.gris }}>{n}</span></span>
             <Segmento etiqueta={t} opciones={[[true, 'Sí'], [false, 'No']]} valor={!!d.emp?.[k]} onCambio={(x) => { if (x !== !!d.emp?.[k]) alternarEmpresa(k) }} />

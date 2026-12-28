@@ -18,6 +18,8 @@ import { direccionNormalizada } from '@/lib/rutero'
 import { pasoDe, leerCantidad, sumarPaso, textoCantidad, registrarMitades } from '@/lib/cantidades'
 import CampoFecha from '@/components/CampoFecha'
 import { paginado } from '../../../lib/paginar'
+import { calcularStockPorSku } from '@/lib/inventario-helpers'
+import { faltantesDeBodega, textoFaltante, avisoStock, stockDelCarro } from '@/lib/control-existencias'
 
 // Domicilios: se toma el pedido (telefono o WhatsApp). "Con la ruta" le llega
 // al vendedor en Mi ruta (burbuja) y lo entrega desde el carro con ticket.
@@ -54,6 +56,8 @@ export default function Domicilios() {
   const [cuentas, setCuentas] = useState([])
   const [entrega, setEntrega] = useState(null) // { d, forma, cuenta_id } al marcar entregado un express
   const [guardando, setGuardando] = useState(false)
+  const [carro, setCarro] = useState(null) // { ruta, fecha, stock } lo que lleva la ruta escogida
+  const [bodegaHoy, setBodegaHoy] = useState({ stock: null, combos: {} }) // existencias para avisar lo que falta en los express
   // Muchos son solo domicilio: el cliente se guarda pero no entra a la ruta,
   // salvo que se marque "Agregar a la ruta" con sus dias de visita.
   const [aRuta, setARuta] = useState({ activo: false, dias: [] })
@@ -67,6 +71,16 @@ export default function Domicilios() {
     setUsuario(parsed)
     cargarTodo()
   }, [])
+
+  // El carro de la ruta escogida, para los pedidos que lleva el vendedor.
+  const { tipo: tipoPedido, ruta_id: rutaPedido, fecha: fechaPedido } = pedido
+  useEffect(() => {
+    if (tipoPedido !== 'ruta' || !rutaPedido) return
+    let vigente = true
+    stockDelCarro({ empresaId: getEmpresaId(), rutaId: rutaPedido, fecha: fechaPedido }).catch(() => null)
+      .then(stock => { if (vigente) setCarro({ ruta: rutaPedido, fecha: fechaPedido, stock }) })
+    return () => { vigente = false }
+  }, [tipoPedido, rutaPedido, fechaPedido, lista])
 
   const cargarTodo = async () => {
     const empresaId = getEmpresaId()
@@ -82,7 +96,7 @@ export default function Domicilios() {
     setClientes(cl || []); setRutas(rs || []); setVendedores(vs || []); setProductos(ordenarPorDespacho(pr || [])); setPreciosRuta(rp || []); setPromos(pm)
     const [{ data: conf }, { data: emp }, { data: cts }] = await Promise.all([
       supabase.from('configuracion').select('parametro, valor').eq('empresa_id', empresaId).in('parametro', ['bodega_direccion', 'domi_ruta_valor', 'domi_ruta_gratis_desde', 'domi_ruta_minimo', 'domi_express_base', 'domi_express_km_incluidos', 'domi_express_km_valor', 'domi_express_tope']),
-      supabase.from('empresas').select('nombre, nit, telefono, logo_url').eq('id', empresaId).maybeSingle(),
+      supabase.from('empresas').select('nombre, nit, telefono, logo_url, modelos, controla_existencias').eq('id', empresaId).maybeSingle(),
       supabase.from('cuentas').select('id, nombre, tipo').eq('empresa_id', empresaId),
     ])
     setTarifas(Object.fromEntries((conf || []).map(c => [c.parametro, c.valor])))
@@ -96,6 +110,9 @@ export default function Domicilios() {
     const { data } = await supabase.from('domicilios').select('*, rutas(nombre), vendedores(nombre), domicilios_detalle(id, sku, nombre, cantidad, subtotal)')
       .eq('empresa_id', getEmpresaId()).or(`fecha.gte.${hoy},estado.eq.pendiente`).order('created_at', { ascending: false })
     setLista(data || [])
+    const empresaId = getEmpresaId()
+    const [stock, combos] = await Promise.all([calcularStockPorSku({ empresaId }).catch(() => null), cargarCombos(empresaId).catch(() => ({}))])
+    setBodegaHoy({ stock, combos })
   }
 
   const escoger = async (c) => {
@@ -131,6 +148,35 @@ export default function Domicilios() {
   }
   const lineas = items.flatMap(it => { const p = productoConPrecio(it.sku); return p ? armarLineas(p, Number(it.cantidad) || 0, p.promo) : [] })
   const totalProductos = lineas.reduce((s, l) => s + l.subtotal, 0)
+  // Express sale de bodega: lo que ya está apartado para otros express por
+  // entregar no cuenta como disponible. Tomar el pedido no se bloquea (puede
+  // faltar comprarlo); la entrega sí, hasta que haya existencias.
+  const nombreProducto = (sku) => productos.find(p => p.sku === sku)?.nombre || sku
+  const apartadoAntesDe = (d) => {
+    const tot = {}
+    lista.filter(o => o.tipo === 'express' && o.estado === 'pendiente' && (!d || (o.id !== d.id && o.created_at < d.created_at)))
+      .forEach(o => salidasInventario(o.domicilios_detalle || [], bodegaHoy.combos).forEach(x => { tot[x.sku] = (tot[x.sku] || 0) + x.cantidad }))
+    return tot
+  }
+  // Lo pedido a la misma ruta que todavía no se entrega también va en ese carro.
+  const apartadoRuta = () => {
+    const tot = {}
+    lista.filter(o => o.tipo === 'ruta' && o.estado === 'pendiente' && o.ruta_id === pedido.ruta_id && o.fecha === pedido.fecha)
+      .forEach(o => salidasInventario(o.domicilios_detalle || [], bodegaHoy.combos).forEach(x => { tot[x.sku] = (tot[x.sku] || 0) + x.cantidad }))
+    return tot
+  }
+  const produce = (empresa?.modelos || []).includes('produccion')
+  const controla = empresa?.controla_existencias !== false
+  // Con la ruta sale del carro (si ya tiene despacho ese día); lo demás, de bodega.
+  const enCarro = pedido.tipo === 'ruta' && carro?.stock && carro.ruta === pedido.ruta_id && carro.fecha === pedido.fecha
+  const lugar = enCarro ? 'carro' : 'bodega'
+  const ctxPedido = { combos: bodegaHoy.combos, produce, controla: enCarro || controla, nombre: nombreProducto, stock: enCarro ? carro.stock : bodegaHoy.stock, apartado: enCarro ? apartadoRuta() : apartadoAntesDe(null) }
+  const faltaEnPedido = faltantesDeBodega(items, ctxPedido)
+  const ctxDe = (d) => ({ ...bodegaHoy, produce, controla, apartado: apartadoAntesDe(d), nombre: nombreProducto })
+  const faltaEnDomicilio = (d) => d.tipo === 'express' && d.estado === 'pendiente' ? faltantesDeBodega(d.domicilios_detalle || [], ctxDe(d)) : []
+  // Entregar sin existencias: solo Gerencia. En la planta la producción del día
+  // se registra por tandas, así que ahí puede quien registra (igual que Despacho).
+  const puedeSinExistencias = !!usuario?.gerencia || produce
   // Tarifa: con la ruta no cobra domicilio (el vendedor pasa por ahi) pero
   // el pedido tiene un minimo; express va por
   // km desde la bodega: base hasta X km, mas un valor por km (tope 0 = sin tope).
@@ -227,17 +273,33 @@ export default function Domicilios() {
     const empresaId = getEmpresaId()
     const fecha = obtenerFechaActual()
     const total = Number(d.total)
+    const det = (d.domicilios_detalle || []).filter(x => Number(x.cantidad) > 0)
+    // Las existencias se consultan en el momento: las de la pantalla pueden ser viejas.
+    let combos, faltan
+    try {
+      const [stock, cb] = await Promise.all([calcularStockPorSku({ empresaId }), cargarCombos(empresaId)])
+      combos = cb
+      faltan = faltantesDeBodega(det, { stock, combos, produce, controla, nombre: nombreProducto })
+    } catch {
+      setGuardando(false); alert('No fue posible verificar las existencias. La entrega no se registró; intente de nuevo.'); return
+    }
+    const motivoSin = (entrega.motivo || '').trim()
+    const mismos = JSON.stringify(faltan) === JSON.stringify(entrega.faltan || [])
+    if (faltan.length && !(puedeSinExistencias && mismos && motivoSin.length >= 5)) {
+      setGuardando(false)
+      setEntrega({ ...entrega, faltan, aviso: puedeSinExistencias && mismos ? 'El motivo debe tener al menos 5 caracteres.' : null })
+      return
+    }
     const { data: venta, error } = await supabase.from('ventas_encab').insert({
       empresa_id: empresaId, fecha, cliente_id: d.cliente_id, cliente_nombre: d.nombre_cliente, cliente_telefono: d.telefono || null,
       cliente_direccion: [d.direccion, d.apto, d.barrio].filter(Boolean).join(', ') || null,
       forma_pago: forma === 'credito' ? 'fiado' : forma, cuenta_id: forma === 'transferencia' ? (porVerificar ? null : cuenta_id) : forma === 'efectivo' ? efectivo.id : null,
       total, valor_recibido: forma === 'efectivo' ? total : null, registrado_por: usuario?.nombre || null, estado: 'confirmada',
       observaciones: `Domicilio express #${d.numero}${Number(d.valor_domicilio) > 0 ? ` · incluye domicilio ${fmt(d.valor_domicilio)}` : ''}${d.domiciliario ? ` · lo llevó ${d.domiciliario}` : ''}`,
+      ...(faltan.length ? { sin_existencias: `${faltan.map(textoFaltante).join('; ')}. Motivo: ${motivoSin}` } : {}),
     }).select('id, numero').single()
     if (error) { setGuardando(false); alert('No se pudo registrar la venta: ' + error.message); return }
-    const det = (d.domicilios_detalle || []).filter(x => Number(x.cantidad) > 0)
     await supabase.from('ventas_detalle').insert(det.map(x => ({ empresa_id: empresaId, venta_id: venta.id, sku: x.sku, cantidad: x.cantidad, precio_unitario: Number(x.subtotal || 0) / Number(x.cantidad), descuento: 0, subtotal: Number(x.subtotal || 0) })))
-    const combos = await cargarCombos(empresaId).catch(() => ({}))
     const { error: eInv } = await supabase.from('inventario_mov').insert(salidasInventario(det, combos).map(x => ({ empresa_id: empresaId, sku: x.sku, cantidad: x.cantidad, fecha, tipo_movimiento: 'salida' })))
     if (eInv) alert('La venta quedó, pero no se descontó el inventario: ' + eInv.message)
     if (forma === 'credito') {
@@ -379,11 +441,13 @@ export default function Domicilios() {
               const p = productoConPrecio(it.sku)
               const ls = p ? armarLineas(p, Number(it.cantidad) || 0, p.promo) : []
               const paq = ls.find(l => l.paquetes)?.paquetes
+              const av = avisoStock(it.sku, ctxPedido, faltaEnPedido, lugar)
               return (
                 <div key={it.sku} className="flex items-center gap-2 text-[15px]">
                   <span className="flex-1 min-w-0">{p?.nombre || it.sku}
                     {paq ? <span className="ml-2 text-xs font-bold px-2 py-0.5 rounded-full whitespace-nowrap" style={{ color: '#2E5E3A', background: '#E6F0E8' }}>= {paq} promo{paq > 1 ? 's' : ''}</span> : null}
                     {pactados[it.sku] ? <span className="ml-2 text-xs font-bold" style={{ color: '#8A5A00' }}>pactado</span> : null}
+                    {av.texto && <span className="block text-[12.5px]" style={{ color: av.falta ? 'var(--rojo)' : GRIS, fontWeight: av.falta ? 700 : 400 }}>{av.texto}</span>}
                   </span>
                   <input type="number" min="0" step={pasoDe(it.sku)} inputMode={pasoDe(it.sku) < 1 ? 'decimal' : 'numeric'} value={it.cantidad} onFocus={e => e.target.select()} aria-label={`Cantidad de ${p?.nombre || it.sku}`}
                     onChange={e => setItems(items.map((x, j) => j === i ? { ...x, cantidad: e.target.value } : x))}
@@ -395,7 +459,7 @@ export default function Domicilios() {
             })}
             <select value={agregar} onChange={e => { const sku = e.target.value; if (sku && !items.some(x => x.sku === sku)) setItems([...items, { sku, cantidad: '1' }]); setAgregar('') }} className={campo + ' font-bold text-brand'} style={{ borderColor: LINEA }}>
               <option value="">+ Agregar producto</option>
-              {productos.filter(p => !items.some(x => x.sku === p.sku)).map(p => <option key={p.sku} value={p.sku}>{p.nombre}</option>)}
+              {productos.filter(p => !items.some(x => x.sku === p.sku)).map(p => { const av = avisoStock(p.sku, ctxPedido, [], lugar); return <option key={p.sku} value={p.sku}>{p.nombre}{av.texto ? ` · ${av.texto}` : ''}</option> })}
             </select>
           </div>
 
@@ -531,6 +595,7 @@ export default function Domicilios() {
                   <p><b>{d.nombre_cliente}</b> <span style={{ color: GRIS }}>· {d.tipo === 'express' ? <b style={{ color: 'var(--rojo)' }}>Express{d.km ? ` ${d.km} km` : ''}{d.domiciliario ? ` · ${d.domiciliario}` : ''}</b> : <>{d.rutas?.nombre}{d.vendedores?.nombre ? ` · ${d.vendedores.nombre}` : ''}</>}</span></p>
                   <p style={{ color: GRIS }}>{(d.domicilios_detalle || []).map(x => `${x.cantidad} ${x.nombre || x.sku}`).join(' · ')}{Number(d.valor_domicilio) > 0 ? ` · domicilio ${fmt(d.valor_domicilio)}` : ''} · <b style={{ color: TINTA }}>{fmt(d.total)}</b></p>
                   <p className="text-xs mt-0.5" style={{ color: '#9A968C' }}>{d.fecha !== obtenerFechaActual() ? `Para el ${d.fecha} · ` : ''}{d.hora_limite ? `antes de ${d.hora_limite.slice(0, 5)}` : d.tipo === 'express' ? 'lo antes posible' : 'cuando pase'}{d.nota ? ` · ${d.nota}` : ''} · {d.forma_pago}{d.tomado_por ? ` · lo tomó ${d.tomado_por}` : ''}{d.motivo ? ` · ${d.motivo}` : ''}</p>
+                  {faltaEnDomicilio(d).map(f => <p key={f.sku} className="text-xs font-bold mt-0.5" style={{ color: '#8A5A00' }}>Stock insuficiente · {textoFaltante(f)}</p>)}
                 </div>
                 <div className="flex flex-col items-end gap-1">
                   <span className="text-xs font-bold px-2.5 py-1.5 rounded-full whitespace-nowrap" style={PILL[d.estado]}>{ESTADO[d.estado][0]}{d.estado === 'entregado' && d.resuelto_at ? ' ' + hora(d.resuelto_at) : ''}</span>
@@ -561,7 +626,9 @@ export default function Domicilios() {
                       const sub = lineasDe({ ...ajuste, cant: { [x.sku]: n } }).reduce((s, l) => s + l.subtotal, 0)
                       return (
                         <div key={x.sku} className="flex items-center gap-2 text-sm">
-                          <span className="flex-1 min-w-0">{x.nombre || x.sku}</span>
+                          <span className="flex-1 min-w-0">{x.nombre || x.sku}
+                            {d.tipo === 'express' && (() => { const av = avisoStock(x.sku, ctxDe(d), faltantesDeBodega(Object.entries(ajuste.cant).map(([sku, cantidad]) => ({ sku, cantidad })), ctxDe(d))); return av.texto ? <span className="block text-[12.5px]" style={{ color: av.falta ? 'var(--rojo)' : GRIS, fontWeight: av.falta ? 700 : 400 }}>{av.texto}</span> : null })()}
+                          </span>
                           <div className="flex items-center rounded-xl bg-white">
                             <button type="button" onClick={() => setAjuste({ ...ajuste, cant: { ...ajuste.cant, [x.sku]: sumarPaso(n, x.sku, -1) } })} aria-label={`Quitar un ${x.nombre}`} className="w-10 h-10 text-xl font-bold">−</button>
                             <input inputMode="decimal" value={textoCantidad(n)} onChange={e => setAjuste({ ...ajuste, cant: { ...ajuste.cant, [x.sku]: leerCantidad(e.target.value, x.sku) } })} aria-label={`Cantidad de ${x.nombre}`} className="w-12 text-center font-bold bg-transparent" />
@@ -610,9 +677,18 @@ export default function Domicilios() {
                             {cuentas.filter(c => c.tipo !== 'efectivo').map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
                           </select>
                         )}
+                        {entrega.faltan?.length > 0 && (
+                          <div className="rounded-xl px-3 py-2.5 text-sm flex flex-col gap-1.5" style={{ background: 'var(--rojo-suave)', color: '#8E1117' }}>
+                            <b>Stock insuficiente en bodega</b>
+                            {entrega.faltan.map(f => <span key={f.sku}>{textoFaltante(f)}</span>)}
+                            <span>{puedeSinExistencias ? 'Registre la entrada del producto o autorice la entrega indicando el motivo.' : 'Registre la entrada del producto. La entrega sin existencias requiere autorización de Gerencia.'}</span>
+                            {puedeSinExistencias && <input value={entrega.motivo || ''} onChange={e => setEntrega({ ...entrega, motivo: e.target.value, aviso: null })} placeholder="Motivo de la autorización" aria-label="Motivo para entregar sin existencias" className={campo} style={{ borderColor: LINEA, color: TINTA }} />}
+                            {entrega.aviso && <b>{entrega.aviso}</b>}
+                          </div>
+                        )}
                         <div className="grid grid-cols-2 gap-2">
                           <button onClick={() => setEntrega(null)} className="min-h-[42px] rounded-xl font-bold text-sm bg-white">Cancelar</button>
-                          <button onClick={registrarEntregaExpress} disabled={guardando} className="min-h-[42px] rounded-xl font-bold text-sm text-white disabled:opacity-50" style={{ background: '#2E5E3A' }}>{guardando ? 'Guardando...' : 'Confirmar entrega'}</button>
+                          <button onClick={registrarEntregaExpress} disabled={guardando} className="min-h-[42px] rounded-xl font-bold text-sm text-white disabled:opacity-50" style={{ background: '#2E5E3A' }}>{guardando ? 'Guardando...' : entrega.faltan?.length ? (puedeSinExistencias && (entrega.motivo || '').trim() ? 'Autorizar entrega' : 'Verificar y entregar') : 'Confirmar entrega'}</button>
                         </div>
                       </div>
                     )}

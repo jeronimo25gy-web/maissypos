@@ -188,7 +188,7 @@ export function Vender({ cliente, carro: carroBase, vendedor, usuario, debe = 0,
               const quedan = p.quedan - n
               return (
                 <div key={p.sku} className="bg-white rounded-2xl p-3 flex flex-col gap-1 border-2" style={{ borderColor: n > 0 ? '#C41230' : 'transparent' }}>
-                  <span className="text-xs tabular-nums" style={{ color: quedan < 0 ? '#C41230' : GRIS }}>Quedan {textoCantidad(quedan)}</span>
+                  <span className="text-xs tabular-nums" style={{ color: quedan < 0 || p.quedan <= 0 ? '#C41230' : GRIS, fontWeight: quedan < 0 ? 700 : 400 }}>{quedan < 0 ? `Stock insuficiente. Disponible en ruta: ${textoCantidad(Math.max(0, p.quedan))}` : `Disponible en ruta: ${textoCantidad(Math.max(0, p.quedan))}`}</span>
                   <span className="font-bold text-[15px] leading-snug">{p.nombre}</span>
                   <span className="font-extrabold text-xl text-brand tabular-nums" style={titulo}>{fmt(p.precio)}</span>
                   {p.pactado && <span className="text-xs font-bold" style={{ color: '#8A5A00' }}>Precio pactado del cliente</span>}

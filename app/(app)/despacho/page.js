@@ -414,12 +414,12 @@ export default function Despacho() {
       // ruta sale antes de registrar lo que esta saliendo de la maquina: se
       // avisa pero se deja despachar (el inventario cuadra cuando se registre).
       if (!esProduccion) {
-        alert('Stock insuficiente segun el inventario:\n' + detalle)
+        alert('Stock insuficiente en bodega:\n' + detalle)
         setGuardando(false)
         return
       }
-      if (!confirm('Segun la produccion registrada no alcanza:\n' + detalle +
-        '\n\nSi hay paquetes saliendo de produccion que aun no se registran, registralos en Produccion apenas puedas.\n\n¿Despachar de todas formas?')) {
+      if (!confirm('Stock insuficiente según la producción registrada:\n' + detalle +
+        '\n\nSi hay producción pendiente por registrar, regístrela en Producción.\n\n¿Confirma el despacho?')) {
         setGuardando(false)
         return
       }
@@ -898,8 +898,8 @@ export default function Despacho() {
                                   const min = Math.min(...corto.map(l => l.diasParaVencer))
                                   return <tr><td colSpan={5} className="pb-2 text-[12.5px] font-bold" style={{ color: C.ambar }}>Incluye unidades que vencen {min <= 0 ? 'hoy o ya vencidas' : `en ${min} día${min === 1 ? '' : 's'}`}; sin refrigeración duran máximo {DIAS_FUERA_NEVERA} días.</td></tr>
                                 })()}
-                                {esProduccion && viejo > 0 && (viejo > dispAnt || anteriores.length > 1) && <tr><td colSpan={5} className="pb-2 text-[12.5px] font-bold" style={{ color: viejo > dispAnt ? C.rojo : C.gris }}>{viejo > dispAnt ? `Del lote anterior hay ${Math.max(0, dispAnt)} en bodega; se piden ${viejo}.` : `Lote anterior: ${textoReparto(anteriores)}.`}</td></tr>}
-                                {falta && <tr><td colSpan={5} className="pb-2 text-[12.5px] font-bold" style={{ color: C.rojo }}>Solo hay {Math.max(0, stock)} en bodega. Faltan {total - Math.max(0, stock)}.{esProduccion ? ' Si está saliendo de producción, regístrala apenas puedas.' : ''}</td></tr>}
+                                {esProduccion && viejo > 0 && (viejo > dispAnt || anteriores.length > 1) && <tr><td colSpan={5} className="pb-2 text-[12.5px] font-bold" style={{ color: viejo > dispAnt ? C.rojo : C.gris }}>{viejo > dispAnt ? `Lote anterior insuficiente. Disponible en bodega: ${Math.max(0, dispAnt)}, solicitado: ${viejo}.` : `Lote anterior: ${textoReparto(anteriores)}.`}</td></tr>}
+                                {falta && <tr><td colSpan={5} className="pb-2 text-[12.5px] font-bold" style={{ color: C.rojo }}>Stock insuficiente. Disponible en bodega: {Math.max(0, stock)}, faltante: {total - Math.max(0, stock)}.{esProduccion ? ' Registre la producción pendiente.' : ''}</td></tr>}
                               </Fragment>
                             )
                           })}
@@ -936,7 +936,7 @@ export default function Despacho() {
                   ))}
                 </div>
               )}
-              {noAlcanza.length > 0 && <span className="rounded-xl px-3 py-2 text-[13px] font-bold" style={{ background: C.rojoF, color: C.rojo }}>{noAlcanza.length} producto{noAlcanza.length === 1 ? '' : 's'} no alcanza{noAlcanza.length === 1 ? '' : 'n'} en bodega</span>}
+              {noAlcanza.length > 0 && <span className="rounded-xl px-3 py-2 text-[13px] font-bold" style={{ background: C.rojoF, color: C.rojo }}>{noAlcanza.length} producto{noAlcanza.length === 1 ? '' : 's'} con stock insuficiente en bodega</span>}
               {modoAgregar ? (
                 <button onClick={() => guardarComoBorrador('despachado')} disabled={guardando || conCantidad.length === 0} className="min-h-[50px] rounded-2xl font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>{guardando ? 'Guardando…' : 'Agregar al despacho'}</button>
               ) : (

@@ -1,5 +1,5 @@
 'use client'
-import { cargarCombos, salidasInventario, combosQueAlcanzan } from '@/lib/combos'
+import { cargarCombos, salidasInventario } from '@/lib/combos'
 import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
 import { puedeAnular } from '@/lib/permisos'
@@ -12,6 +12,7 @@ import InputDinero from '@/components/InputDinero'
 import { leerCantidad, sumarPaso, textoCantidad, registrarMitades, esPeso } from '@/lib/cantidades'
 import { cargarLotes } from '@/lib/lotes'
 import { paginado } from '../../../lib/paginar'
+import { faltantesDeBodega, textoFaltante, avisoStock } from '@/lib/control-existencias'
 
 // Venta de mostrador con la linea de Mi ruta. Se puede vender de las dos
 // empresas a la vez (arepas de Arepas Maissy y quesito de Distri): al
@@ -42,6 +43,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
   const [pago, setPago] = useState({ forma: 'efectivo', recibido: '', cuenta: '', llego: false })
   const [observaciones, setObservaciones] = useState('')
   const [guardando, setGuardando] = useState(false)
+  const [sinStock, setSinStock] = useState(null) // { faltan: { empresa_id: [...] }, motivo } al intentar vender lo que no hay
   const [hoy, setHoy] = useState([])
   const [listo, setListo] = useState(null) // venta recien registrada
   const [anulando, setAnulando] = useState(null) // { grupo, motivo }
@@ -56,7 +58,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
 
   const cargar = async () => {
     const actual = getEmpresaId()
-    const { data: emps } = await supabase.from('empresas').select('id, nombre, logo_url, modelos').eq('activo', true).order('nombre')
+    const { data: emps } = await supabase.from('empresas').select('id, nombre, logo_url, modelos, controla_existencias').eq('activo', true).order('nombre')
     const accesibles = (emps || []).filter(e => !usuario?.empresas || usuario.empresas.includes(e.id))
       .sort((a, b) => (b.id === actual) - (a.id === actual))
     const datos = await Promise.all(accesibles.map(async e => {
@@ -136,6 +138,13 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
     return { empresa: e, items, lineas, total: lineas.reduce((s, l) => s + l.subtotal, 0) }
   }).filter(x => x.items.length)
   const total = partes.reduce((s, x) => s + x.total, 0)
+  // Existencias de cada empresa, para avisar en la tarjeta al escoger el producto.
+  const ctxDe = (e) => ({ stock: e.stock, combos: e.combos, produce: e.produce, controla: e.controla_existencias !== false, nombre: (sku) => e.productos.find(p => p.sku === sku)?.nombre || sku })
+  const cantidadesDe = (x) => x.items.map(({ p, n }) => ({ sku: p.sku, cantidad: n }))
+  const faltaAhora = Object.fromEntries(partes.map(x => [x.empresa.id, faltantesDeBodega(cantidadesDe(x), ctxDe(x.empresa))]))
+  const avisoVigente = !!sinStock && sinStock.cant === cant // al cambiar una cantidad, el aviso deja de valer
+  const textoRegistrar = guardando ? 'Registrando...' : avisoVigente && sinStock.motivo.trim() ? 'Autorizar venta' : 'Registrar venta'
+  const puedeSinExistencias = (empresaId) => !!usuario?.gerencia || !!empresas.find(e => e.id === empresaId)?.produce
   const conLote = (p) => !/kilo de masa/i.test(p.nombre)
   const ayerStr = (() => { const d = new Date(fechaHoy + 'T12:00:00'); d.setDate(d.getDate() - 1); return d.toLocaleDateString('en-CA') })()
   const anteriorDe = (e, sku, n) => Math.min(n, Math.max(0, parseFloat(anterior[`${e.id}:${sku}`]) || 0))
@@ -157,7 +166,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
   // − y + van de a un paso: media canasta en los huevos (la llave es 'empresa:sku').
   const paso = (key, signo) => setCant(c => ({ ...c, [key]: sumarPaso(c[key], key, signo) }))
 
-  const limpiar = () => { setAnterior({}); setCant({}); setCliente(null); setPactados({}); setPago({ forma: 'efectivo', recibido: '', cuenta: '', llego: false }); setObservaciones(''); setEsEmpleado(false); setEmpleadoId('') }
+  const limpiar = () => { setSinStock(null); setAnterior({}); setCant({}); setCliente(null); setPactados({}); setPago({ forma: 'efectivo', recibido: '', cuenta: '', llego: false }); setObservaciones(''); setEsEmpleado(false); setEmpleadoId('') }
 
   const registrar = async () => {
     if (!partes.length) return
@@ -171,6 +180,30 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
     }
     if (forma === 'efectivo' && pago.recibido && recibido < total) { alert('Lo recibido es menos que el total.'); return }
     setGuardando(true)
+    // Existencias del momento: las de la pantalla pueden ser viejas. Lo que no
+    // hay no se vende; Gerencia puede seguir con un motivo (en la planta, quien
+    // registra, porque la producción del día se anota por tandas).
+    const faltan = {}
+    try {
+      await Promise.all(partes.filter(x => x.empresa.controla_existencias !== false).map(async x => {
+        const stock = await calcularStockPorSku({ empresaId: x.empresa.id })
+        const f = faltantesDeBodega(cantidadesDe(x), { ...ctxDe(x.empresa), stock })
+        if (f.length) faltan[x.empresa.id] = f
+      }))
+    } catch {
+      setGuardando(false); alert('No fue posible verificar las existencias. La venta no se registró; intente de nuevo.'); return
+    }
+    const hayFaltantes = Object.keys(faltan).length > 0
+    const puede = Object.keys(faltan).every(puedeSinExistencias)
+    const mismos = JSON.stringify(Object.entries(faltan).sort()) === JSON.stringify(Object.entries(sinStock?.faltan || {}).sort())
+    const motivoSin = (sinStock?.motivo || '').trim()
+    if (hayFaltantes && !(puede && mismos && sinStock?.cant === cant && motivoSin.length >= 5)) {
+      setGuardando(false)
+      setSinStock({ faltan, cant, motivo: sinStock?.motivo || '', aviso: puede && mismos ? 'El motivo debe tener al menos 5 caracteres.' : null })
+      setTimeout(() => document.getElementById('sin-existencias')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50)
+      return
+    }
+    setSinStock(null)
     const grupo = partes.length > 1 ? crypto.randomUUID() : null
     const empleadoSel = empleados.find(m => m.id === empleadoId)
     const nombreEmpresa = (id) => empresas.find(x => x.id === id)?.nombre || 'la otra empresa'
@@ -200,6 +233,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
         observaciones: [observaciones.trim(), partes.length > 1 ? `Venta mixta con ${partes.filter(o => o !== x).map(o => o.empresa.nombre).join(', ')}` : null,
           forma === 'nomina' && empleadoSel && empleadoSel.empresa_id !== e.id ? `Descontado en la nómina de ${nombreEmpresa(empleadoSel.empresa_id)}: por cobrar entre empresas` : null].filter(Boolean).join(' · ') || null,
         registrado_por: usuario?.nombre || null, estado: 'confirmada',
+        ...(faltan[e.id] ? { sin_existencias: `${faltan[e.id].map(textoFaltante).join('; ')}. Motivo: ${motivoSin}` } : {}),
       }).select('id, numero').single()
       if (error) { fallos.push(`la venta de ${e.nombre} (${error.message})`); continue }
       registradas.push({ ...venta, empresa: e })
@@ -379,13 +413,11 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
             {tarjetas.map(({ e, p }) => {
               const key = `${e.id}:${p.sku}`
               const n = cant[key] || 0
-              const st = e.combos[p.sku] ? combosQueAlcanzan(e.combos[p.sku], e.stock) : e.stock[p.sku]?.stockActual
-              const sinExistencias = /kilo de masa/i.test(p.nombre)
-              const queda = st == null || sinExistencias ? null : st - n
+              const av = avisoStock(p.sku, ctxDe(e), n ? faltaAhora[e.id] : [])
               return (
                 <div key={key} className="rounded-2xl px-3 py-2.5 flex flex-col gap-0.5 border-2 min-w-0" style={{ borderColor: n ? C.rojo : C.linea }}>
                   <div className="flex justify-between gap-1 text-xs">
-                    <span className="tabular-nums" style={{ color: queda != null && queda < 0 ? C.ambar : C.gris, fontWeight: queda != null && queda < 0 ? 700 : 400 }}>{sinExistencias ? '' : queda == null ? 'Sin conteo' : queda < 0 ? `Stock ${queda} · revisa` : e.combos[p.sku] ? `Alcanza para ${queda}` : `Stock ${queda}`}</span>
+                    <span className="tabular-nums" style={{ color: av.falta ? C.rojo : C.gris, fontWeight: av.falta ? 700 : 400 }}>{av.texto || (e.controla_existencias === false || /kilo de masa/i.test(p.nombre) ? '' : 'Sin conteo')}</span>
                     {variasEmpresas && <span className="font-bold" style={{ color: C.gris }}>{corto(e.nombre)}</span>}
                   </div>
                   <span className="font-bold leading-tight">{p.nombre}</span>
@@ -517,11 +549,20 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
           )}
           {pago.forma === 'fiado' && <p className="text-[12.5px] -mt-1" style={{ color: C.gris }}>{cliente ? `Queda en la cartera de cada empresa${partes.length > 1 ? ' por su parte' : ''}.` : 'Escoge el cliente para fiar.'}</p>}
           <textarea value={observaciones} onChange={e => setObservaciones(e.target.value)} rows={2} placeholder="Observaciones (opcional)" aria-label="Observaciones" className={campo + ' py-2'} style={{ borderColor: C.linea }} />
+          {avisoVigente && (
+            <div id="sin-existencias" className="rounded-xl px-3 py-2.5 text-sm flex flex-col gap-1.5" style={{ background: C.rojoF, color: '#8E1117' }}>
+              <b>Stock insuficiente en bodega</b>
+              {Object.values(sinStock.faltan).flat().map(f => <span key={f.sku}>{textoFaltante(f)}</span>)}
+              <span>{Object.keys(sinStock.faltan).every(puedeSinExistencias) ? 'Ajuste la cantidad, registre la entrada del producto o autorice la venta indicando el motivo.' : 'Ajuste la cantidad o registre la entrada del producto. La venta sin existencias requiere autorización de Gerencia.'}</span>
+              {Object.keys(sinStock.faltan).every(puedeSinExistencias) && <input value={sinStock.motivo} onChange={e => setSinStock({ ...sinStock, motivo: e.target.value, aviso: null })} placeholder="Motivo de la autorización" aria-label="Motivo para vender sin existencias" className={campo} style={{ borderColor: C.linea, color: C.tinta }} />}
+              {sinStock.aviso && <b>{sinStock.aviso}</b>}
+            </div>
+          )}
           <div className="flex justify-between items-baseline pt-2.5 border-t-[1.5px]" style={{ borderColor: C.tinta }}>
             <span className="font-bold">Total</span><b className="font-extrabold text-[30px] tabular-nums" style={titulo}>{fmt(total)}</b>
           </div>
           <button onClick={registrar} disabled={guardando || !partes.length} className="hidden lg:block min-h-[54px] rounded-[14px] text-white font-extrabold text-base disabled:opacity-45" style={{ background: 'var(--primario)' }}>
-            {guardando ? 'Registrando...' : 'Registrar venta'}
+            {textoRegistrar}
           </button>
         </aside>
       </div>
@@ -546,6 +587,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
                 {g.length > 1 && <span className="ml-1 text-[11.5px] font-bold px-2 py-0.5 rounded-full" style={{ background: C.fondo }}>{g.map(x => nombreEmpresa(x.empresa_id)).join(' + ')}</span>}
                 {g.length === 1 && variasEmpresas && <span className="ml-1 text-xs" style={{ color: C.gris }}>{nombreEmpresa(v.empresa_id)}</span>}
                 <span className="block text-[12.5px]" style={{ color: C.gris }}>
+                  {!anulada && g.some(x => x.sin_existencias) && <span className="block font-bold" style={{ color: C.ambar }}>Venta sin existencias · {g.map(x => x.sin_existencias).filter(Boolean).join(' · ')}</span>}
                   {anulada ? `Anulada por ${v.anulada_por || ''}: ${v.motivo_anulacion || ''}` : [v.observaciones, v.registrado_por].filter(Boolean).join(' · ')}
                 </span>
               </div>
@@ -571,7 +613,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
 
       <div className="lg:hidden fixed bottom-0 inset-x-0 bg-white border-t flex items-center gap-2.5 z-20" style={{ borderColor: C.linea, padding: '10px 16px calc(10px + env(safe-area-inset-bottom, 0px))' }}>
         <span className="flex-1 font-extrabold text-[22px] tabular-nums" style={titulo}>{fmt(total)}</span>
-        <button onClick={registrar} disabled={guardando || !partes.length} className="min-h-[48px] px-5 rounded-[14px] text-white font-extrabold disabled:opacity-45" style={{ background: 'var(--primario)' }}>{guardando ? 'Registrando...' : 'Registrar venta'}</button>
+        <button onClick={registrar} disabled={guardando || !partes.length} className="min-h-[48px] px-5 rounded-[14px] text-white font-extrabold disabled:opacity-45" style={{ background: 'var(--primario)' }}>{textoRegistrar}</button>
       </div>
     </div>
   )

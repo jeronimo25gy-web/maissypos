@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { anotarDiferenciaDespacho, calcularStockPorSku } from '@/lib/inventario-helpers'
+import { hayDe } from '@/lib/control-existencias'
 
 // Corregir un despacho que ya salió (solo Gerencia), de hoy o de otro día y
 // aunque ya esté liquidado: en ese caso también se ajusta su liquidación (lo
@@ -27,9 +28,13 @@ export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) 
   const [error, setError] = useState('')
   // Aviso de bodega en negativo: se guarda solo si se confirma con estos mismos cambios.
   const [avisoStock, setAvisoStock] = useState(null)
+  const [stockBodega, setStockBodega] = useState(null)
 
   useEffect(() => {
     const empresaId = getEmpresaId()
+    supabase.from('empresas').select('controla_existencias').eq('id', empresaId).maybeSingle()
+      .then(({ data }) => data?.controla_existencias === false ? null : calcularStockPorSku({ empresaId }))
+      .then(setStockBodega).catch(() => setStockBodega(null))
     Promise.all([
       supabase.from('despachos_detalle').select('*').eq('despacho_id', despacho.id).eq('empresa_id', empresaId),
       supabase.from('productos').select('sku, nombre, precio_venta').eq('empresa_id', empresaId).eq('estado', true).not('tipo', 'in', '(materia_prima,combo)').order('nombre'),
@@ -47,6 +52,8 @@ export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) 
   const skus = [...new Set([...datos.det.map(d => d.sku), ...Object.keys(nuevos)])]
   const cambios = skus.map(sku => ({ sku, antes: antes[sku] || 0, despues: num(nuevos[sku]) || 0 })).filter(c => Math.abs(c.antes - c.despues) > 1e-9)
 
+  const enBodega = (sku) => hayDe(sku, { stock: stockBodega, produce: esProduccion, nombre })
+
   const guardar = async () => {
     if (!cambios.length) { setError('No hay cambios.'); return }
     if (motivo.trim().length < 10) { setError('Escriba el motivo de la corrección (mínimo 10 caracteres): queda registrado con su nombre.'); return }
@@ -59,7 +66,7 @@ export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) 
     if (avisoStock?.firma !== firma) {
       const stock = await calcularStockPorSku({ empresaId }).catch(() => ({}))
       const faltan = cambios.filter(c => c.despues > c.antes && stock[c.sku] && (esProduccion || !stock[c.sku].sinConteo) && c.despues - c.antes > Number(stock[c.sku].stockActual))
-        .map(c => `${nombre(c.sku)}: hay ${txt(stock[c.sku].stockActual)} en bodega y se suman ${txt(c.despues - c.antes)}`)
+        .map(c => `${nombre(c.sku)}: disponible ${txt(Math.max(0, stock[c.sku].stockActual))}, adicional solicitado ${txt(c.despues - c.antes)}`)
       if (faltan.length) { setAvisoStock({ firma, texto: faltan.join(' · ') }); setGuardando(false); return }
     }
     setAvisoStock(null)
@@ -136,10 +143,14 @@ export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) 
       <div className="flex flex-col">
         {skus.map(sku => {
           const cambio = cambios.find(c => c.sku === sku)
+          const hay = enBodega(sku)
+          const sube = Math.max(0, (num(nuevos[sku]) || 0) - (antes[sku] || 0))
+          const noAlcanza = hay != null && sube > hay
           return (
             <div key={sku} className="grid gap-3 items-center py-2" style={{ gridTemplateColumns: 'minmax(0,1fr) 70px 96px', borderTop: `1px solid ${C.linea}` }}>
               <span className="min-w-0 leading-tight"><b className="block text-[14.5px]">{nombre(sku)}</b>
-                {cambio && <span className="text-[12.5px] font-bold" style={{ color: C.rojo }}>{txt(cambio.antes)} → {txt(cambio.despues)}</span>}</span>
+                {cambio && <span className="text-[12.5px] font-bold" style={{ color: C.rojo }}>{txt(cambio.antes)} → {txt(cambio.despues)}</span>}
+                {hay != null && <span className="block text-[12.5px]" style={{ color: noAlcanza ? C.rojo : C.gris, fontWeight: noAlcanza ? 700 : 400 }}>{noAlcanza ? `Stock insuficiente. Disponible en bodega: ${txt(hay)}, adicional solicitado: ${txt(sube)}` : `Disponible en bodega: ${txt(hay)}`}</span>}</span>
               <span className="text-right text-[13px] tabular-nums" style={{ color: C.gris }}>{antes[sku] != null ? txt(antes[sku]) : 'nuevo'}</span>
               <input inputMode="decimal" value={nuevos[sku] ?? ''} onChange={e => setNuevos({ ...nuevos, [sku]: e.target.value })} aria-label={`Cantidad corregida de ${nombre(sku)}`}
                 className={campo + ' text-center font-bold'} style={{ borderColor: cambio ? C.tinta : C.linea, color: C.tinta }} />
@@ -150,7 +161,7 @@ export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) 
       <div className="flex gap-2">
         <select value={agregar} onChange={e => setAgregar(e.target.value)} className={campo} style={{ borderColor: C.linea, color: C.tinta }} aria-label="Agregar otra referencia">
           <option value="">Agregar otra referencia…</option>
-          {disponibles.map(p => <option key={p.sku} value={p.sku}>{p.nombre}</option>)}
+          {disponibles.map(p => <option key={p.sku} value={p.sku}>{p.nombre}{enBodega(p.sku) != null ? ` · Disponible en bodega: ${txt(enBodega(p.sku))}` : ''}</option>)}
         </select>
         <button type="button" disabled={!agregar} onClick={() => { setNuevos({ ...nuevos, [agregar]: '' }); setAgregar('') }} className="shrink-0 rounded-xl min-h-[42px] px-4 text-sm font-bold disabled:opacity-40" style={{ background: C.suave }}>Agregar</button>
       </div>
@@ -160,9 +171,9 @@ export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) 
       {error && <b className="text-[13.5px]" style={{ color: C.rojo }}>{error}</b>}
       {avisoStock && avisoStock.firma === JSON.stringify(cambios) && (
         <div className="rounded-xl px-3 py-2.5 text-[13.5px] flex flex-col gap-1" style={{ border: `1.5px solid ${C.rojo}` }}>
-          <b style={{ color: C.rojo }}>La bodega quedaría en negativo</b>
+          <b style={{ color: C.rojo }}>Stock insuficiente en bodega</b>
           <span>{avisoStock.texto}.</span>
-          <span style={{ color: C.gris }}>Revise si falta registrar una compra. Si de verdad salió ese producto, pulse otra vez para guardar.</span>
+          <span style={{ color: C.gris }}>Verifique si hay una compra pendiente por registrar. Para confirmar la salida, guarde nuevamente.</span>
         </div>
       )}
       <button type="button" onClick={guardar} disabled={guardando || !cambios.length} className="min-h-[46px] rounded-xl font-bold text-white disabled:opacity-40" style={{ background: 'var(--primario)' }}>
