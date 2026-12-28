@@ -5,7 +5,8 @@ import Image from 'next/image'
 import { usePathname } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId, setEmpresaId } from '@/lib/empresa'
-import { cargarPendientes, resumenPorModulo, invalidarPendientes } from '@/lib/pendientes'
+import { resumenPorModulo, invalidarPendientes } from '@/lib/pendientes'
+import { cargarMisTareas } from '@/lib/tareas-rol'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { puedeVerModulo } from '@/lib/permisos'
 import {
@@ -150,7 +151,7 @@ export default function Sidebar({ usuario }) {
   }, [])
   useEffect(() => {
     if (usuario && ['admin', 'auxiliar'].includes(usuario.rol) && getEmpresaId()) {
-      cargarPendientes([getEmpresaId()]).then(items => { setPendientesModulo(conConteoEnInventario(resumenPorModulo(items), usuario)); setTareas({ cantidad: items.length, alta: items.some(i => i.prioridad === 'alta') }) }).catch(() => {})
+      cargarMisTareas(getEmpresaId(), usuario).then(items => { setPendientesModulo(conConteoEnInventario(resumenPorModulo(items), usuario)); setTareas({ cantidad: items.length, alta: items.some(i => i.prioridad === 'alta') }) }).catch(() => {})
     }
   }, [pathname, usuario, refrescoPend])
 

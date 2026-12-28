@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import InputDinero from '@/components/InputDinero'
 import { nombreLindo } from '@/lib/maestros'
 import { C, Pill, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo, Segmento, Tabla, td } from '../gastos/ui'
@@ -33,7 +34,7 @@ export default function Parametros() {
       supabase.from('configuracion').select('parametro, valor').eq('empresa_id', id).not('parametro', 'like', 'base_despacho_%'),
       supabase.from('rutas').select('id, nombre, tipo').eq('empresa_id', id).eq('estado', true).order('nombre'),
       supabase.from('categorias_gasto').select('id, nombre, estado').eq('empresa_id', id).eq('tipo', 'ruta').order('nombre'),
-      supabase.from('empresas').select('id, modelos, alertar_cambio_precio_compra, cambios_incluye_proveedor, controla_existencias').eq('id', id).maybeSingle(),
+      supabase.from('empresas').select('id, modelos, alertar_cambio_precio_compra, cambios_incluye_proveedor, controla_existencias, cierre_mostrador_desde').eq('id', id).maybeSingle(),
     ])
     const valores = Object.fromEntries((conf || []).map(c => [c.parametro, c.valor]))
     setD({ rutas: rutas || [], cats: cats || [], emp })
@@ -62,6 +63,12 @@ export default function Parametros() {
     if (error) { alert('Error: ' + error.message); return }
     cargar()
   }
+  // El cierre se exige desde el día en que se activa.
+  const alternarCierre = async (x) => {
+    const { error } = await supabase.from('empresas').update({ cierre_mostrador_desde: x ? obtenerFechaActual() : null }).eq('id', d.emp.id)
+    if (error) { alert('Error: ' + error.message); return }
+    cargar()
+  }
   const agregarCat = async () => {
     const nombre = nuevaCat.trim()
     if (!nombre) return
@@ -85,6 +92,7 @@ export default function Parametros() {
         <div className="grid gap-2.5" style={fila}>
           {numero({ k: 'plazo_credito_dias', etiqueta: 'Plazo de crédito a clientes (días)', def: 7, grupo: 'credito' })}
           {numero({ k: 'plazo_proveedor_dias', etiqueta: 'Plazo general con proveedores (días)', def: 30, grupo: 'credito' })}
+          {numero({ k: 'cierre_revisar_desde', etiqueta: 'Cierre de mes: revisar gastos con factura desde', unidad: '$', def: 200000, grupo: 'credito' })}
         </div>
       </Tarjeta>
 
@@ -130,6 +138,10 @@ export default function Parametros() {
             <Segmento etiqueta={t} opciones={[[true, 'Sí'], [false, 'No']]} valor={!!d.emp?.[k]} onCambio={(x) => { if (x !== !!d.emp?.[k]) alternarEmpresa(k) }} />
           </div>
         ))}
+        <div className="grid gap-2.5 items-center pt-2.5" style={{ gridTemplateColumns: 'minmax(0,1fr) auto', borderTop: `1px solid ${C.linea}` }}>
+          <span className="min-w-0"><b>Exigir cierre diario del mostrador</b><span className="block text-[13px]" style={{ color: C.gris }}>{d.emp?.cierre_mostrador_desde ? `Desde el ${new Date(d.emp.cierre_mostrador_desde + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' })}. ` : ''}Sin el cierre del día anterior no se registran ventas de mostrador</span></span>
+          <Segmento etiqueta="Exigir cierre diario del mostrador" opciones={[[true, 'Sí'], [false, 'No']]} valor={!!d.emp?.cierre_mostrador_desde} onCambio={(x) => { if (x !== !!d.emp?.cierre_mostrador_desde) alternarCierre(x) }} />
+        </div>
       </Tarjeta>
     </div>
   )

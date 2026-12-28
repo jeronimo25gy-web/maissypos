@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { getEmpresaId } from '@/lib/empresa'
-import { cargarPendientes } from '@/lib/pendientes'
+import { cargarMisTareas } from '@/lib/tareas-rol'
 
 // Campanita de pendientes en el encabezado de cada pantalla (admin y
 // auxiliar): el numero total y la lista corta, por urgencia.
@@ -28,12 +28,12 @@ export default function Campanita() {
     const cargar = () => {
       const empresa = getEmpresaId()
       if (!empresa) { if (intentos++ < 10) espera = setTimeout(cargar, 500); return }
-      cargarPendientes([empresa]).then(it => { if (vivo) setItems(it) }).catch(() => {})
+      cargarMisTareas(empresa, usuario).then(it => { if (vivo) setItems(it) }).catch(() => {})
     }
     cargar()
     window.addEventListener('maissy:pendientes', cargar)
     return () => { vivo = false; clearTimeout(espera); window.removeEventListener('maissy:pendientes', cargar) }
-  }, [habilitada, pathname])
+  }, [habilitada, usuario, pathname])
 
   useEffect(() => {
     if (!abierta) return

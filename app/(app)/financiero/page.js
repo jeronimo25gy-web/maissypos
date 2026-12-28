@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
@@ -11,6 +11,7 @@ import { PageHeader } from '@/components/ui'
 import Exportar from '@/components/Exportar'
 import Obligaciones from './Obligaciones'
 import EntreEmpresas from './EntreEmpresas'
+import RutasCanales, { ResumenCanales } from './Canales'
 import Arqueo, { cargarArqueos, arqueoAlDia } from './Arqueo'
 import { cargarEmpresa, cargarResultado, cargarCaja, cargarFlujo, cargarMetas, moverPlata, guardarMeta, mesAnterior } from '@/lib/finanzas'
 import CampoFecha from '@/components/CampoFecha'
@@ -31,7 +32,7 @@ const PILL = { gris: [C.suave, C.gris], ambar: [C.ambarF, C.ambar], verde: [C.ve
 const Pill = ({ tono = 'gris', children }) => <span className="inline-flex items-center text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap" style={{ background: PILL[tono][0], color: PILL[tono][1] }}>{children}</span>
 const leer = (t) => { let x = String(t || '').trim(); if (x.includes(',')) x = x.replace(/\./g, '').replace(',', '.'); else x = x.replace(/\.(?=\d{3}(\D|$))/g, ''); return Number(x) }
 
-const TABS = [['res', 'Resultado del mes'], ['caja', 'Caja y bancos'], ['flujo', 'Flujo'], ['obligaciones', 'Obligaciones'], ['entre', 'Entre empresas'], ['metas', 'Metas y comisiones']]
+const TABS = [['res', 'Resultado del mes'], ['canales', 'Rutas y canales'], ['caja', 'Caja y bancos'], ['flujo', 'Flujo'], ['obligaciones', 'Obligaciones'], ['entre', 'Entre empresas'], ['metas', 'Metas y comisiones']]
 
 export default function Finanzas() {
   const router = useRouter()
@@ -48,14 +49,20 @@ export default function Finanzas() {
   const [metas, setMetas] = useState(null)
   const [error, setError] = useState('')
 
+  // Al cambiar de mes rápido, solo cuenta la última consulta.
+  const ultimoPedido = useRef(0)
   const cargar = useCallback(async () => {
+    const pedido = ++ultimoPedido.current
     try {
       const emp = await cargarEmpresa()
       setEmpresa(emp)
       setRes(null); setResAnt(null); setMetas(null); setFlujo(null)
       const [r, ra, c, m] = await Promise.all([cargarResultado(mes, emp), cargarResultado(mesAnterior(mes), emp), cargarCaja(mes), cargarMetas(mes)])
-      setRes(r); setResAnt(ra); setCaja(c); setMetas(m)
-      setFlujo(await cargarFlujo(mes, c))
+      if (pedido !== ultimoPedido.current) return
+      setRes(r); setResAnt(ra?.ventas ? ra : null); setCaja(c); setMetas(m)
+      const fl = await cargarFlujo(mes, c)
+      if (pedido !== ultimoPedido.current) return
+      setFlujo(fl)
       setError('')
     } catch (e) { setError(e.message) }
   }, [mes])
@@ -80,11 +87,13 @@ export default function Finanzas() {
         { rotulo: 'Resultado', valor: $(res.resultado), valorNumero: res.resultado, nota: pctRes != null ? `${pctRes < 0 ? '−' : ''}${Math.abs(pctRes).toLocaleString('es-CO', { maximumFractionDigits: 1 })}% de las ventas` : '' },
         { rotulo: 'Mes anterior', valor: resAnt ? $(resAnt.resultado) : '—', valorNumero: resAnt?.resultado, nota: pctAnt != null ? `${pctAnt < 0 ? '−' : ''}${Math.abs(pctAnt).toLocaleString('es-CO', { maximumFractionDigits: 1 })}% de las ventas` : '' },
       ], cascada: cascadaDe(res), nota: `${res.costo.nota}${res.costo.incompleto ? ' (incompleto: faltan costos de algunos productos)' : ''}. Las ventas entre empresas del grupo cuentan como ventas de cada empresa.` },
+      ...(res.costo.canales?.length ? [{ titulo: 'Resultado por canal', tabla: { columnas: [{ titulo: 'Canal' }, { titulo: 'Ventas', tipo: 'pesos' }, { titulo: 'Costo', tipo: 'pesos' }, { titulo: 'Margen', tipo: 'pesos' }, { titulo: 'Margen %', tipo: 'pct' }, { titulo: 'Reparto y vendedor', tipo: 'pesos' }, { titulo: 'Pérdidas', tipo: 'pesos' }, { titulo: 'Utilidad', tipo: 'pesos' }],
+        filas: res.costo.canales.flatMap(c => [[c.nombre, c.ventas, c.costo, c.margen, c.pct, c.reparto, c.otros, c.deja], ...(c.detalle.length > 1 ? c.detalle.map(r => [`   ${r.nombre}`, r.ventas, r.costo, r.margen, r.pct, r.reparto, r.otros, r.deja]) : [])]) } }] : []),
       { titulo: 'Gastos del mes', tabla: { columnas: [{ titulo: 'Tipo' }, { titulo: 'Categoría' }, { titulo: 'Valor', tipo: 'pesos' }],
         filas: [...res.gastosRuta.map(([k, v]) => ['Ruta', k, v]), ...res.planta.map(([k, v]) => ['Planta', k, v]), ...res.admin.map(([k, v]) => ['Administrativo', k, v]), ...(res.nominaPagada ? [['Nómina', 'Pagos del mes', res.nominaPagada]] : []), ...(res.prestaciones ? [['Nómina', 'Aportes y prestaciones', res.prestaciones]] : [])] } },
       { titulo: 'Caja y bancos', kpis: [{ rotulo: 'Total', valor: $(caja.total), valorNumero: caja.total }, { rotulo: 'Efectivo', valor: $(caja.efectivo), valorNumero: caja.efectivo }, { rotulo: 'Bancos', valor: $(caja.bancos), valorNumero: caja.bancos }],
         tabla: { columnas: [{ titulo: 'Cuenta' }, { titulo: 'Tipo' }, { titulo: 'Saldo', tipo: 'pesos' }], filas: caja.cuentas.map(c => [c.nombre, c.tipo === 'efectivo' ? 'Efectivo' : 'Banco', c.saldo]), total: ['Total', '', caja.total] } },
-      ...(flujo?.viene?.length ? [{ titulo: 'Próximos 30 días', tabla: { columnas: [{ titulo: 'Fecha' }, { titulo: 'Concepto' }, { titulo: 'Valor', tipo: 'pesos' }, { titulo: 'Caja después', tipo: 'pesos' }],
+      ...(flujo?.viene?.length && !flujo.sinDatos ? [{ titulo: 'Próximos 30 días', tabla: { columnas: [{ titulo: 'Fecha' }, { titulo: 'Concepto' }, { titulo: 'Valor', tipo: 'pesos' }, { titulo: 'Caja después', tipo: 'pesos' }],
         filas: flujo.viene.map(v => [diaCorto(v.fecha), `${v.titulo}${v.estimado ? ' (estimado)' : ''}`, v.valor, v.saldo]) } }] : []),
       ...(metas?.filas?.some(f => f.meta) ? [{ titulo: 'Metas por ruta', tabla: { columnas: [{ titulo: 'Ruta' }, { titulo: 'Vendedor' }, { titulo: 'Meta', tipo: 'pesos' }, { titulo: 'Vendido', tipo: 'pesos' }, { titulo: 'Cumplido', tipo: 'pct' }],
         filas: metas.filas.filter(f => f.meta).map(f => [f.ruta.nombre, f.vendedor || '', f.meta, f.vendido, f.pct]) } }] : []),
@@ -137,24 +146,25 @@ export default function Finanzas() {
 
         <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))' }}>
           <Kpi rotulo="Caja y bancos hoy" valor={caja ? $(caja.total) : '…'} nota={caja ? `Efectivo ${$(caja.efectivo)} · bancos ${$(caja.bancos)}` : ''} />
-          <Kpi rotulo="Resultado del mes" valor={res ? $(res.resultado) : '…'} color={res && res.resultado < 0 ? C.rojo : null} nota={res ? `${pctRes != null ? pctRes.toFixed(1).replace('.', ',') + '% de las ventas' : 'Sin ventas'}${pctAnt != null ? ` · el mes pasado ${pctAnt.toFixed(1).replace('.', ',')}%` : ''}` : ''} />
-          <Kpi rotulo="Próximos 30 días" valor={flujo ? $(flujo.viene.reduce((s, v) => s + v.valor, 0)) : '…'} nota={flujo ? (flujo.primeroNegativo ? <b style={{ color: C.rojo }}>La caja no alcanza el {diaCorto(flujo.primeroNegativo.fecha)}</b> : 'La caja alcanza') : ''} />
+          <Kpi rotulo="Resultado del mes" valor={res ? $(res.resultado) : '…'} color={res && res.resultado < 0 ? C.rojo : null} nota={res ? `${pctRes != null ? pctRes.toFixed(1).replace('.', ',') + '% de las ventas' : 'Sin ventas'}${pctAnt != null ? ` · mes anterior ${pctAnt.toFixed(1).replace('.', ',')}%` : ''}` : ''} />
+          <Kpi rotulo="Caja en los próximos 30 días" valor={flujo ? (flujo.sinDatos ? 'Sin datos' : flujo.primeroNegativo ? `Faltan ${$(-flujo.primeroNegativo.saldo)}` : 'Alcanza') : '…'} color={flujo?.primeroNegativo ? C.rojo : null} nota={flujo ? (flujo.sinDatos ? `Cobros registrados en ${flujo.sinDatos.conCobro} de ${flujo.sinDatos.dias} días de operación` : flujo.primeroNegativo ? `El ${diaCorto(flujo.primeroNegativo.fecha)}` : `Saldo más bajo ${$(flujo.minimo.saldo)}, el ${diaCorto(flujo.minimo.fecha)}`) : ''} />
           <Kpi rotulo="Transferencias por verificar" valor={caja ? caja.porVerificar.n : '…'} color={caja?.porVerificar.n ? C.ambar : null} nota={caja ? (caja.porVerificar.n ? `${$(caja.porVerificar.valor)} de las rutas` : 'Ninguna') : ''} />
         </div>
 
         <div className="flex gap-3 items-center flex-wrap justify-between">
           <div className="flex gap-1 bg-white rounded-full p-1 w-max max-w-full overflow-x-auto" role="tablist">
-            {TABS.map(([id, n]) => (
+            {TABS.filter(([id]) => id !== 'canales' || !(empresa?.modelos || []).includes('produccion')).map(([id, n]) => (
               <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className="rounded-full min-h-[40px] px-4 text-sm font-bold whitespace-nowrap"
                 style={tab === id ? { background: C.tinta, color: '#fff' } : { color: C.gris }}>{n}</button>
             ))}
           </div>
-          <label className="flex items-center gap-2 text-sm font-bold">Mes
+          {!['obligaciones', 'entre'].includes(tab) && <label className="flex items-center gap-2 text-sm font-bold ml-auto">Mes
             <CampoMes value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} className="h-10 rounded-xl border-2 px-2 bg-white" style={{ borderColor: C.linea }} />
-          </label>
+          </label>}
         </div>
 
-        {tab === 'res' && <Resultado res={res} resAnt={resAnt} mes={mes} />}
+        {tab === 'res' && <Resultado res={res} resAnt={resAnt} onVerRutas={() => setTab('canales')} />}
+        {tab === 'canales' && <RutasCanales res={res} resAnt={resAnt} mes={mes} empresa={empresa} />}
         {tab === 'caja' && <Caja caja={caja} usuario={usuario} recargar={cargar} />}
         {tab === 'flujo' && <Flujo flujo={flujo} caja={caja} mes={mes} />}
         {tab === 'obligaciones' && <Obligaciones caja={caja} usuario={usuario} recargar={cargar} />}
@@ -189,7 +199,7 @@ function Kpi({ rotulo, valor, nota, color }) {
   )
 }
 
-function Resultado({ res, resAnt }) {
+function Resultado({ res, resAnt, onVerRutas }) {
   if (!res) return <p className="text-center py-16" style={{ color: C.gris }}>Cargando…</p>
   const pasos = cascadaDe(res)
   const ant = resAnt ? Object.fromEntries(cascadaDe(resAnt).map(p => [p.rotulo, p.valor])) : {}
@@ -198,7 +208,7 @@ function Resultado({ res, resAnt }) {
   const gasolina = (l) => l.find(([k]) => /gasolina/i.test(k))?.[1] || 0
   const gas = gasolina(res.gastosRuta), gasAnt = resAnt ? gasolina(resAnt.gastosRuta) : 0
   const avisos = []
-  if (gas && gasAnt && res.ventas && resAnt?.ventas && (gas / res.ventas) > (gasAnt / resAnt.ventas) * 1.1) avisos.push(['ambar', `La gasolina pesa más que el mes pasado: ${(gas / res.ventas * 100).toFixed(1).replace('.', ',')}% de las ventas contra ${(gasAnt / resAnt.ventas * 100).toFixed(1).replace('.', ',')}%.`])
+  if (gas && gasAnt && res.ventas && resAnt?.ventas && (gas / res.ventas) > (gasAnt / resAnt.ventas) * 1.1) avisos.push(['ambar', `La gasolina pesa más que el mes anterior: ${(gas / res.ventas * 100).toFixed(1).replace('.', ',')}% de las ventas contra ${(gasAnt / resAnt.ventas * 100).toFixed(1).replace('.', ',')}%.`])
   if (res.costo.incompleto) avisos.push(['ambar', 'El costo de lo vendido está incompleto: hay productos sin costo de compra o sin datos en Costos. El resultado real es un poco menor.'])
   if (!res.nominaPagos) avisos.push(['ambar', 'Este mes no hay pagos de nómina registrados; el resultado no la incluye.'])
   if (res.inventario && (res.inventario.faltante || res.inventario.sobrante)) avisos.push(['gris', `Diferencias de inventario: faltantes por ${$(res.inventario.faltante)} y sobrantes por ${$(res.inventario.sobrante)}, al costo${res.inventario.recuperado ? `; ${$(res.inventario.recuperado)} cargados a empleados se descuentan en nómina` : ''}. Son los ajustes aprobados al contar; no mueven caja.${res.inventario.incompleto ? ' Algunos productos no tienen costo y no se valoraron.' : ''}`])
@@ -225,6 +235,7 @@ function Resultado({ res, resAnt }) {
           )
         })}
       </div>
+      {res.costo.canales?.length > 0 && <ResumenCanales canales={res.costo.canales} anteriores={resAnt?.costo?.canales} onVer={onVerRutas} />}
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] items-start">
         <div className={tarjeta + ' flex flex-col'}>
           <h3 className="text-[17px] font-extrabold pb-1" style={titulo}>Gastos del mes por categoría</h3>
@@ -297,6 +308,7 @@ function Caja({ caja, usuario, recargar }) {
           <div key={c.id} className={tarjeta + ' flex flex-col gap-1 min-w-0'}>
             <span className="text-xs font-extrabold uppercase tracking-wider truncate" style={{ color: C.gris }}>{c.nombre}{c.banco ? ` · ${c.banco}` : ''}</span>
             <span className="cifra-caja"><span className="cifra font-extrabold tabular-nums" style={{ ...titulo, color: c.saldo < 0 ? C.rojo : C.tinta, '--cifra-max': '26px' }}>{$(c.saldo)}</span></span>
+            {caja.cierre && <span className="text-[13px]">Al {diaCorto(caja.cierre)}: <b className="tabular-nums">{$(c.saldoCierre)}</b></span>}
             <span className="text-[13px] truncate" style={{ color: C.gris }}>{c.ultimo ? `Último: ${c.ultimo.concepto || (c.ultimo.tipo === 'entrada' ? 'entrada' : 'salida')} · ${diaCorto(c.ultimo.fecha)}` : 'Sin movimientos'}</span>
             {arqueos && (
               <span className="flex items-center justify-between gap-2 mt-1 flex-wrap">
@@ -343,12 +355,12 @@ function Caja({ caja, usuario, recargar }) {
                   <Sel etiqueta="Entra a" v={mover.destino} on={v => setMover({ ...mover, destino: v })} cuentas={caja.cuentas} />
                 </div>
                 <div className="grid gap-2 grid-cols-2">
-                  <label className="flex flex-col gap-1 text-sm font-bold">Cuánto<input inputMode="numeric" value={mover.monto} onChange={e => setMover({ ...mover, monto: e.target.value })} placeholder="0" className="h-11 rounded-xl border-2 px-3 bg-white" style={{ borderColor: C.linea }} /></label>
+                  <label className="flex flex-col gap-1 text-sm font-bold">Valor<input inputMode="numeric" value={mover.monto} onChange={e => setMover({ ...mover, monto: e.target.value })} placeholder="0" className="h-11 rounded-xl border-2 px-3 bg-white" style={{ borderColor: C.linea }} /></label>
                   <label className="flex flex-col gap-1 text-sm font-bold">Fecha<CampoFecha value={mover.fecha} onChange={e => setMover({ ...mover, fecha: e.target.value })} className="h-11 rounded-xl border-2 px-3 bg-white" style={{ borderColor: C.linea }} /></label>
                 </div>
                 {mover.error && <p className="text-sm font-bold" style={{ color: C.rojo }}>{mover.error}</p>}
                 <div className="flex gap-2 justify-end"><button type="button" onClick={() => setMover(null)} className="rounded-xl min-h-[42px] px-4 font-bold" style={{ background: C.suave }}>Cancelar</button>
-                  <button type="button" disabled={ocupado} onClick={guardar} className="rounded-xl min-h-[42px] px-4 font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>Mover</button></div>
+                  <button type="button" disabled={ocupado} onClick={guardar} className="rounded-xl min-h-[42px] px-4 font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>Registrar</button></div>
               </div>
             )}
           </div>
@@ -384,24 +396,92 @@ function Flujo({ flujo, caja, mes }) {
           ))}
         </div>
       </div>
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] items-start">
+      <Proyeccion flujo={flujo} caja={caja} />
+    </div>
+  )
+}
+
+// Próximos 30 días por semana: lo que se espera que entre, lo que sale y con
+// cuánto queda la caja. El detalle de cada semana se abre.
+function Proyeccion({ flujo, caja }) {
+  const [abierta, setAbierta] = useState(0)
+  const f = flujo
+  const sinCupoTerceros = f.sinCupo.filter(v => !v.delGrupo)
+  if (f.sinDatos) {
+    const pagos = [...f.viene, ...f.sinCupo.map(v => ({ ...v, fecha: v.vence }))].sort((a, b) => a.fecha.localeCompare(b.fecha))
+    return (
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] items-start">
         <div className={tarjeta + ' flex flex-col'}>
-          <div className="flex justify-between items-baseline gap-2 pb-1"><h3 className="text-[17px] font-extrabold" style={titulo}>Próximos 30 días</h3><span className="text-[13px]" style={{ color: C.gris }}>{flujo.cobroSemana > 0 ? `Ventas esperadas ${$(flujo.cobroSemana)} por semana` : "Con fecha real"}</span></div>
-          {flujo.viene.length === 0 ? <p className="text-sm py-2" style={{ color: C.gris }}>Nada con fecha en los próximos 30 días.</p> : flujo.viene.map((v, i) => (
-            <div key={i} className="grid gap-2.5 items-center py-2 border-t first:border-t-0 text-sm" style={{ borderColor: C.linea, gridTemplateColumns: '84px minmax(0,1fr) auto' }}>
-              <span className="text-[12.5px]" style={{ color: v.vencido ? C.rojo : C.gris }}>{diaCorto(v.fecha)}</span>
-              <span className="min-w-0"><b className="block truncate">{v.titulo}</b><span className="text-[12.5px]" style={{ color: C.gris }}>{v.detalle}</span></span>
-              <span className="text-right tabular-nums"><b style={{ color: v.valor < 0 ? C.rojo : C.verde }}>{v.valor < 0 ? '' : '+'}{$(v.valor)}</b><span className="block text-[11.5px]" style={{ color: v.saldo < 0 ? C.rojo : C.gris }}>caja {$(v.saldo)}</span></span>
+          <h3 className="text-[17px] font-extrabold pb-1" style={titulo}>Pagos de los próximos 30 días</h3>
+          {pagos.length === 0 && <p className="text-sm py-2 m-0" style={{ color: C.gris }}>Sin pagos con fecha.</p>}
+          {pagos.map((v, k) => (
+            <div key={k} className="grid gap-2.5 items-center py-2 border-t first-of-type:border-t-0 text-sm" style={{ borderColor: C.linea, gridTemplateColumns: '92px minmax(0,1fr) auto' }}>
+              <span className="text-[12.5px]" style={{ color: C.gris }}>{diaCorto(v.fecha)}</span>
+              <span className="min-w-0"><b className="block">{v.titulo}</b><span className="text-[12.5px]" style={{ color: C.gris }}>{v.detalle}</span></span>
+              <b className="text-right tabular-nums">{$(-v.valor)}</b>
             </div>
           ))}
         </div>
         <div className={tarjeta + ' flex flex-col gap-2'}>
-          <h3 className="text-[17px] font-extrabold" style={titulo}>Cómo queda la caja</h3>
-          <span className="cifra-caja"><span className="cifra font-extrabold tabular-nums" style={{ ...titulo, color: flujo.saldoFinal < 0 ? C.rojo : C.tinta, '--cifra-max': '28px' }}>{$(flujo.saldoFinal)}</span></span>
-          {flujo.primeroNegativo
-            ? <Pill tono="rojo">Faltan {$(-flujo.primeroNegativo.saldo)} el {diaCorto(flujo.primeroNegativo.fecha)}</Pill>
-            : <Pill tono="verde">Alcanza en los próximos 30 días</Pill>}
+          <h3 className="text-[17px] font-extrabold" style={titulo}>Proyección no disponible</h3>
+          <Pill tono="ambar">Faltan cobros por registrar</Pill>
+          <span className="text-[13.5px]" style={{ color: C.gris }}>En los últimos 28 días hubo cobros registrados en {f.sinDatos.conCobro} de {f.sinDatos.dias} días de operación. El saldo proyectado se muestra cuando la caja registre lo que entra.</span>
         </div>
+      </div>
+    )
+  }
+  return (
+    <div className="grid gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] items-start">
+      <div className={tarjeta + ' flex flex-col'}>
+        <h3 className="text-[17px] font-extrabold pb-1" style={titulo}>Próximos 30 días</h3>
+        {f.proximas.map((p, i) => {
+          const ab = abierta === i
+          return (
+            <div key={p.desde} className="border-t first-of-type:border-t-0" style={{ borderColor: C.linea }}>
+              <button type="button" aria-expanded={ab} onClick={() => setAbierta(ab ? null : i)} className="w-full text-left py-3 grid gap-x-3 gap-y-1 items-center grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,1.1fr)_repeat(3,minmax(0,1fr))]">
+                <b className="text-[14.5px]">{diaCorto(p.desde).replace(/^[^\d]+/, '')} al {diaCorto(p.hasta).replace(/^[^\d]+/, '')}</b>
+                <span className="md:hidden text-right tabular-nums text-[15px]"><b style={{ color: p.saldo < 0 ? C.rojo : C.tinta }}>{$(p.saldo)}</b></span>
+                <span className="text-[13px] tabular-nums md:text-right"><span style={{ color: C.gris }}>Entra </span><b style={{ color: C.verde }}>{$(p.entra)}</b></span>
+                <span className="text-[13px] tabular-nums text-right"><span style={{ color: C.gris }}>Sale </span><b>{$(p.sale)}</b></span>
+                <span className="hidden md:block text-right tabular-nums text-[15px]"><b style={{ color: p.saldo < 0 ? C.rojo : C.tinta }}>{$(p.saldo)}</b></span>
+              </button>
+              {ab && (
+                <div className="rounded-2xl px-3 py-1 mb-3" style={{ background: C.fondo }}>
+                  {p.items.length === 0 && <p className="text-[13.5px] py-2 m-0" style={{ color: C.gris }}>Sin pagos en esta semana.</p>}
+                  {p.items.map((v, k) => (
+                    <div key={k} className="grid gap-2.5 items-center py-2 border-t first:border-t-0 text-sm" style={{ borderColor: C.linea, gridTemplateColumns: '92px minmax(0,1fr) auto' }}>
+                      <span className="text-[12.5px]" style={{ color: C.gris }}>{diaCorto(v.fecha)}</span>
+                      <span className="min-w-0"><b className="block">{v.titulo}</b><span className="text-[12.5px]" style={{ color: v.vencido && !v.delGrupo ? C.rojo : C.gris }}>{v.detalle}</span></span>
+                      <b className="text-right tabular-nums">{$(-v.valor)}</b>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <div className="flex flex-col gap-3">
+        <div className={tarjeta + ' flex flex-col gap-2'}>
+          <h3 className="text-[17px] font-extrabold" style={titulo}>Saldo más bajo</h3>
+          <span className="cifra-caja"><span className="cifra font-extrabold tabular-nums" style={{ ...titulo, color: f.minimo.saldo < 0 ? C.rojo : C.tinta, '--cifra-max': '28px' }}>{$(f.minimo.saldo)}</span></span>
+          <span className="text-[13.5px]" style={{ color: C.gris }}>{diaCorto(f.minimo.fecha)}</span>
+          {f.primeroNegativo ? <Pill tono="rojo">Faltan {$(-f.primeroNegativo.saldo)} el {diaCorto(f.primeroNegativo.fecha)}</Pill>
+            : sinCupoTerceros.length ? <Pill tono="ambar">Alcanza para lo que tiene fecha, no para todo lo vencido</Pill>
+            : <Pill tono="verde">Alcanza en los próximos 30 días</Pill>}
+          <div className="flex flex-col text-[13.5px] pt-1">
+            {[['Caja y bancos hoy', $(caja.total)], ['Ventas y cobros esperados', '+' + $(f.entraTotal)], ['Pagos y gastos', '−' + $(f.saleTotal)], ['Saldo en 30 días', $(f.saldoFinal)]].map(([t, v], i) => (
+              <div key={t} className="flex justify-between gap-3 py-1.5" style={{ borderTop: i === 3 ? `1.5px solid ${C.tinta}` : i ? `1px solid ${C.linea}` : 0 }}><span className="min-w-0" style={{ color: i === 3 ? C.tinta : C.gris, fontWeight: i === 3 ? 700 : 400 }}>{t}</span><b className="tabular-nums">{v}</b></div>
+            ))}
+          </div>
+          {!f.primeroNegativo && f.entraTotal > 0 && <span className="text-[13px]" style={{ color: C.gris }}>Sigue alcanzando con ventas hasta {Math.floor(f.holgura * 100)} % más bajas.</span>}
+        </div>
+        {f.sinCupo.length > 0 && (
+          <div className={tarjeta + ' flex flex-col'}>
+            <h3 className="text-[17px] font-extrabold pb-1" style={titulo}>Vencido sin cupo en 30 días</h3>
+            {f.sinCupo.map((v, i) => <div key={i} className="flex justify-between gap-3 py-2 text-sm" style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}><span className="min-w-0"><b className="block">{v.titulo}</b><span className="text-[12.5px]" style={{ color: C.gris }}>{v.detalle}</span></span><b className="tabular-nums">{$(-v.valor)}</b></div>)}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -422,7 +502,7 @@ function Metas({ metas, mes, recargar }) {
   const guardarTramo = async () => {
     const t = nuevoTramo
     const min = Number(t.min), max = t.max === '' ? null : Number(t.max), pct = Number(String(t.pct).replace(',', '.'))
-    if (!(min >= 0) || !(pct >= 0) || (max != null && !(max > min))) { setNuevoTramo({ ...t, error: 'Revisa los números del tramo.' }); return }
+    if (!(min >= 0) || !(pct >= 0) || (max != null && !(max > min))) { setNuevoTramo({ ...t, error: 'Revise los números del tramo.' }); return }
     setOcupado(true)
     const { error } = await supabase.from('config_comisiones').insert({ empresa_id: getEmpresaId(), meta_pct_min: min, meta_pct_max: max, comision_pct: pct })
     setOcupado(false)
@@ -430,12 +510,12 @@ function Metas({ metas, mes, recargar }) {
     setNuevoTramo(null); recargar()
   }
   const quitarTramo = async (id) => { await supabase.from('config_comisiones').delete().eq('id', id).eq('empresa_id', getEmpresaId()); recargar() }
-  const ESTADO = { al_dia: ['Al día', 'verde'], atras: ['Un poco atrás', 'ambar'], muy_atras: ['Atrás', 'rojo'] }
+  const ESTADO = { al_dia: ['Al día', 'verde'], atras: ['Por debajo del ritmo', 'ambar'], muy_atras: ['Atrasada', 'rojo'] }
 
   return (
     <div className="flex flex-col gap-3">
       <div className={tarjeta + ' flex flex-col'}>
-        <div className="flex justify-between items-baseline gap-2 flex-wrap pb-1"><h3 className="text-[17px] font-extrabold" style={titulo}>Metas por ruta</h3><span className="text-[13px]" style={{ color: C.gris }}>{metas.transcurridos} de {metas.dias} días</span></div>
+        <div className="flex justify-between items-baseline gap-2 flex-wrap pb-1"><h3 className="text-[17px] font-extrabold" style={titulo}>Metas por ruta</h3><span className="text-[13px]" style={{ color: C.gris }}>{metas.transcurridos} de {metas.dias} días de operación</span></div>
         {metas.filas.map(f => (
           <div key={f.ruta.id} className="grid gap-3 items-center py-3 border-t first:border-t-0 text-sm grid-cols-2 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_130px_150px]" style={{ borderColor: C.linea }}>
             <span><b>{f.ruta.nombre}</b><br /><span className="text-[12.5px]" style={{ color: C.gris }}>{f.vendedor || 'Sin vendedor'}</span></span>
@@ -458,14 +538,14 @@ function Metas({ metas, mes, recargar }) {
               <>
                 <span className="text-[13px]" style={{ color: C.gris }}>Sin meta</span>
                 <span className="tabular-nums"><b>{$(f.vendido)}</b></span>
-                <span><button type="button" onClick={() => setEditando({ rutaId: f.ruta.id, valor: '', metaId: null })} className="rounded-xl min-h-[36px] px-3 font-bold" style={{ background: C.suave }}>Poner meta</button></span>
+                <span><button type="button" onClick={() => setEditando({ rutaId: f.ruta.id, valor: '', metaId: null })} className="rounded-xl min-h-[36px] px-3 font-bold" style={{ background: C.suave }}>Definir meta</button></span>
               </>
             )}
           </div>
         ))}
       </div>
       <div className={tarjeta + ' flex flex-col gap-2'}>
-        <div className="flex justify-between items-baseline gap-2 flex-wrap"><h3 className="text-[17px] font-extrabold" style={titulo}>Cómo se gana la comisión</h3><span className="text-[13px]" style={{ color: C.gris }}>{metas.tramos.length ? `${metas.tramos.length} ${metas.tramos.length === 1 ? 'tramo' : 'tramos'}` : 'Sin configurar todavía'}</span></div>
+        <div className="flex justify-between items-baseline gap-2 flex-wrap"><h3 className="text-[17px] font-extrabold" style={titulo}>Tramos de comisión</h3><span className="text-[13px]" style={{ color: C.gris }}>{metas.tramos.length ? `${metas.tramos.length} ${metas.tramos.length === 1 ? 'tramo' : 'tramos'}` : 'Sin configurar todavía'}</span></div>
         {metas.tramos.map(t => (
           <div key={t.id} className="flex items-center gap-3 py-2 border-t text-sm" style={{ borderColor: C.linea }}>
             <span className="flex-1">De <b>{t.meta_pct_min}%</b> {t.meta_pct_max != null ? <>a <b>{t.meta_pct_max}%</b></> : 'en adelante'} de la meta</span>
@@ -496,7 +576,7 @@ const Chip = ({ sel, onClick, children }) => (
 const Sel = ({ etiqueta, v, on, cuentas }) => (
   <label className="flex flex-col gap-1 text-sm font-bold">{etiqueta}
     <select value={v} onChange={e => on(e.target.value)} className="h-11 rounded-xl border-2 px-2 bg-white font-semibold" style={{ borderColor: C.linea }}>
-      <option value="">Escoge</option>{cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+      <option value="">Seleccione</option>{cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
     </select>
   </label>
 )

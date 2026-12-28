@@ -8,7 +8,7 @@ import { paginado } from '@/lib/paginar'
 import { calidadMotivo } from '@/lib/auditoria'
 import { tipoMovimiento } from '@/lib/tesoreria-tipos'
 import { nuevoLibro, agregarTabla, guardarLibro } from '@/lib/excel'
-import { cargarCierre, compararGrupo, cargarEstado, guardarMarcas, aceptarDiferencia, enviarAGerencia, devolverARevision, cerrarMes, reabrirMes, SECCIONES, MARCAS, NOMBRE_MES, nombreMes, finDeMes } from '@/lib/cierre-mes'
+import { cargarCierre, compararGrupo, cargarEstado, guardarMarcas, aceptarDiferencia, enviarAGerencia, devolverARevision, cerrarMes, reabrirMes, SECCIONES, MARCAS, SOPORTES, NOMBRE_MES, nombreMes, finDeMes } from '@/lib/cierre-mes'
 import { C, $, titulo, campoEstilo, Boton, Pill, Kpi, Kpis, Tarjeta, Segmento } from '../gastos/ui'
 import CampoMes from '@/components/CampoMes'
 
@@ -85,9 +85,12 @@ export default function Cierre({ usuario, onIrACuenta }) {
   const marcar = (clave, marca, nota = '') => marcarVarias([clave], marca, nota)
 
   const cuenta = useMemo(() => {
-    const sinMarca = partidas.filter(p => !marcas[p.clave])
+    // Lo que el sistema ya respalda no espera revisión.
+    const sinMarca = partidas.filter(p => !marcas[p.clave] && !p.soporte)
     return {
       total: partidas.length,
+      grupos: new Set(sinMarca.map(p => p.grupo.clave)).size,
+      comprobadas: partidas.filter(p => !marcas[p.clave] && p.soporte).length,
       revisadas: partidas.filter(p => marcas[p.clave]?.estado === 'revisado').length,
       pendientes: sinMarca.length,
       conAlerta: sinMarca.filter(p => p.alertas.length).length,
@@ -96,7 +99,7 @@ export default function Cierre({ usuario, onIrACuenta }) {
     }
   }, [partidas, marcas])
   const vistas = [
-    ['pendientes', `Por revisar · ${cuenta.pendientes}`], ['alertas', `Con alerta · ${cuenta.conAlerta}`], ['revisadas', `Revisadas · ${cuenta.revisadas}`],
+    ['pendientes', `Por revisar · ${cuenta.grupos}`], ['comprobadas', `No requieren revisión · ${cuenta.comprobadas}`], ['revisadas', `Revisadas · ${cuenta.revisadas}`],
     ['problemas', `Repetidas o mal clasificadas · ${cuenta.problemas}`], ['todas', `Todas · ${cuenta.total}`],
   ]
 
@@ -104,8 +107,8 @@ export default function Cierre({ usuario, onIrACuenta }) {
     const q = buscar.trim().toLowerCase()
     return partidas.filter(p => {
       const m = marcas[p.clave]?.estado
-      if (vista === 'pendientes' && m) return false
-      if (vista === 'alertas' && (m || !p.alertas.length)) return false
+      if (vista === 'pendientes' && (m || p.soporte)) return false
+      if (vista === 'comprobadas' && (m || !p.soporte)) return false
       if (vista === 'revisadas' && m !== 'revisado') return false
       if (vista === 'problemas' && !['repetido', 'mal_clasificado'].includes(m)) return false
       if (seccion !== 'todas' && p.seccion !== seccion) return false
@@ -113,7 +116,15 @@ export default function Cierre({ usuario, onIrACuenta }) {
       return true
     })
   }, [partidas, marcas, vista, seccion, buscar])
-  const porSeccion = useMemo(() => Object.fromEntries(Object.keys(SECCIONES).map(k => [k, partidas.filter(p => p.seccion === k && !marcas[p.clave]).length])), [partidas, marcas])
+  const porSeccion = useMemo(() => Object.fromEntries(Object.keys(SECCIONES).map(k => [k, partidas.filter(p => p.seccion === k && !marcas[p.clave] && !p.soporte).length])), [partidas, marcas])
+  // Por revisar se agrupa por tercero: primero lo que tiene alerta, luego lo de más valor.
+  const grupos = useMemo(() => {
+    if (vista !== 'pendientes') return []
+    const g = {}
+    visibles.forEach(p => { const x = (g[p.grupo.clave] = g[p.grupo.clave] || { ...p.grupo, items: [] }); x.items.push(p) })
+    return Object.values(g).map(x => ({ ...x, alertas: x.items.filter(p => p.alertas.length).length, valor: x.items.reduce((s, p) => s + Math.abs(p.valor), 0) }))
+      .sort((a, b) => (b.alertas > 0) - (a.alertas > 0) || b.valor - a.valor)
+  }, [visibles, vista])
 
   // Comparación entre empresas: si no coinciden, solo Gerencia deja pasar con motivo.
   const difGrupo = (grupo?.filas || []).filter(f => Math.abs(f.diferencia) >= 1)
@@ -123,7 +134,7 @@ export default function Cierre({ usuario, onIrACuenta }) {
     { ok: d.transf.length === 0, titulo: 'Transferencias del mes verificadas', falta: `${d.transf.length} por verificar · ${$(d.transf.reduce((s, t) => s + Number(t.valor || 0), 0))}`, href: '/cartera', ir: 'Verificar' },
     { ok: d.desp.length === 0 && d.porAprobar.length === 0, titulo: 'Rutas del mes liquidadas y aprobadas', falta: `${d.desp.length + d.porAprobar.length} sin liquidar o sin aprobar${d.desp[0] ? ` · la primera del ${d.desp[0].fecha.slice(8)} (${d.desp[0].rutas?.nombre || 'ruta'})` : ''}`, href: '/liquidacion', ir: 'Liquidar' },
     ...d.saldos.map(c => ({ ok: !!c.arqueo || (c.quieta && Math.abs(c.saldo) < 1), titulo: `${c.nombre} arqueada el último día`, falta: `Saldo según el sistema ${$(c.saldo)}`, cuenta: c })),
-    { ok: !!rev && cuenta.pendientes === 0, titulo: 'Partidas del mes revisadas', falta: rev ? `${cuenta.pendientes} sin revisar de ${cuenta.total}${cuenta.conAlerta ? ` · ${cuenta.conAlerta} con alerta` : ''}` : 'Leyendo partidas', ancla: 'partidas' },
+    { ok: !!rev && cuenta.pendientes === 0, titulo: 'Partidas del mes revisadas', falta: rev ? `${cuenta.grupos} por comparar con su soporte${cuenta.conAlerta ? ` · ${cuenta.conAlerta} con alerta` : ''}` : 'Leyendo partidas', ancla: 'partidas' },
     { ok: !!rev && cuenta.problemas === 0, titulo: 'Repetidos y mal clasificados corregidos', falta: `${cuenta.problemas} por corregir en su módulo`, ancla: 'partidas', vista: 'problemas' },
     { ok: grupoOk, titulo: 'Saldos entre empresas iguales', falta: !grupo ? 'Comparando' : grupo.error ? 'Sin acceso a las dos empresas: Gerencia hace la comparación' : `${difGrupo.length} diferencia${difGrupo.length === 1 ? '' : 's'} sin motivo de Gerencia`, ancla: 'grupo' },
   ] : []
@@ -141,7 +152,7 @@ export default function Cierre({ usuario, onIrACuenta }) {
   const devolver = () => accion(() => devolverARevision(empresaId, mes, motivo.trim()))
   const resumen = () => ({
     cuentas: d.saldos.map(c => ({ id: c.id, nombre: c.nombre, saldo: c.saldo })), total: d.saldos.reduce((s, c) => s + c.saldo, 0),
-    revision: { partidas: cuenta.total, revisadas: cuenta.revisadas, problemas: cuenta.problemas, salidas: cuenta.salidas },
+    revision: { partidas: cuenta.total, revisadas: cuenta.revisadas, comprobadas: cuenta.comprobadas, problemas: cuenta.problemas, salidas: cuenta.salidas },
     grupo: (grupo?.filas || []).map(f => ({ paga: f.paga, cobra: f.cobra, segunPaga: f.segunPaga, segunCobra: f.segunCobra, diferencia: f.diferencia })),
   })
   const cerrar = () => accion(() => cerrarMes(empresaId, mes, resumen()), cargar)
@@ -152,16 +163,16 @@ export default function Cierre({ usuario, onIrACuenta }) {
     const libro = await nuevoLibro()
     const empresa = (typeof window !== 'undefined' && localStorage.getItem('maissy_empresa_nombre')) || ''
     agregarTabla(libro, 'Partidas', {
-      encabezado: { titulo: `Cierre de ${nombreMes(mes)}${empresa ? ' · ' + empresa : ''}`, subtitulo: `Revisión de partidas · ${cuenta.revisadas} revisadas de ${cuenta.total}` },
+      encabezado: { titulo: `Cierre de ${nombreMes(mes)}${empresa ? ' · ' + empresa : ''}`, subtitulo: `${cuenta.total} partidas · ${cuenta.comprobadas} no requieren revisión · ${cuenta.revisadas} revisadas` },
       columnas: [
         { titulo: 'Fecha', tipo: 'fecha' }, { titulo: 'Sección' }, { titulo: 'Tipo' }, { titulo: 'Detalle', ancho: 44 }, { titulo: 'Cuenta u origen' },
         { titulo: 'Ruta' }, { titulo: 'Persona' }, { titulo: 'Placa' }, { titulo: 'Valor', tipo: 'pesos' }, { titulo: 'Alertas', ancho: 48 },
-        { titulo: 'Revisión', lista: Object.values(MARCAS).map(m => m.nombre) }, { titulo: 'Nota', ancho: 36 }, { titulo: 'Responsable' },
+        { titulo: 'Revisión', lista: [...Object.values(MARCAS).map(m => m.nombre), 'No requiere revisión'] }, { titulo: 'Nota', ancho: 36 }, { titulo: 'Responsable' },
       ],
       filas: partidas.map(p => {
         const m = marcas[p.clave]
         return [p.fecha, SECCIONES[p.seccion], p.tipo, p.detalle, p.cuenta, p.ruta || '', p.persona || '', p.vehiculo || '', p.sentido === 'salida' ? -p.valor : p.valor,
-          [...(p.rutina ? ['Rutina'] : []), ...p.alertas.map(a => a.texto)].join(' · '), m ? MARCAS[m.estado].nombre : '', m?.nota || '', m?.responsable || '']
+          [...(p.rutina ? ['Rutina'] : []), ...p.alertas.map(a => a.texto)].join(' · '), m ? MARCAS[m.estado].nombre : p.soporte ? 'No requiere revisión' : '', m?.nota || (m ? '' : p.soporte?.texto || `Comparar con: ${p.grupo.contra}`), m?.responsable || '']
       }),
     })
     if (grupo?.filas?.length) agregarTabla(libro, 'Entre empresas', {
@@ -177,6 +188,7 @@ export default function Cierre({ usuario, onIrACuenta }) {
     await guardarLibro(libro, `Cierre ${nombreMes(mes)}.xlsx`)
   }
 
+  const agrupada = vista === 'pendientes' || vista === 'comprobadas'
   const irA = (ancla, v) => { if (v) { cambiarVista(v); setSeccion('todas') } setTimeout(() => document.getElementById('cierre-' + ancla)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50) }
 
   return (
@@ -195,9 +207,9 @@ export default function Cierre({ usuario, onIrACuenta }) {
           <Etapas flujo={flujo} />
 
           <Kpis>
-            <Kpi rotulo="Partidas del mes" valor={rev ? cuenta.total : '…'} nota={rev ? `Salidas ${$(cuenta.salidas)}` : 'Leyendo'} />
-            <Kpi rotulo="Revisadas" valor={rev ? `${cuenta.revisadas} de ${cuenta.total}` : '…'} nota={rev && cuenta.total ? `${Math.round(cuenta.revisadas / cuenta.total * 100)}%` : ''} />
-            <Kpi rotulo="Con alerta sin revisar" valor={rev ? cuenta.conAlerta : '…'} rojo={cuenta.conAlerta > 0} nota="Posibles repetidos, valores altos, sin salida de plata" />
+            <Kpi rotulo="Por revisar" valor={rev ? cuenta.grupos : '…'} nota={rev ? `${cuenta.pendientes} partidas agrupadas por proveedor, empleado o gasto` : 'Leyendo'} />
+            <Kpi rotulo="No requieren revisión" valor={rev ? cuenta.comprobadas : '…'} nota={rev ? `de ${cuenta.total} partidas del mes` : ''} />
+            <Kpi rotulo="Con alerta" valor={rev ? cuenta.conAlerta : '…'} rojo={cuenta.conAlerta > 0} nota="Posibles repetidos, valores altos o sin salida de plata" />
             <Kpi rotulo="Repetidas o mal clasificadas" valor={rev ? cuenta.problemas : '…'} rojo={cuenta.problemas > 0} nota="Se corrigen en su módulo antes de cerrar" />
           </Kpis>
 
@@ -228,7 +240,7 @@ export default function Cierre({ usuario, onIrACuenta }) {
           <section id="cierre-partidas" className="bg-white rounded-[18px] p-4 flex flex-col gap-3 min-w-0 scroll-mt-4">
             <div className="flex justify-between items-baseline gap-2 flex-wrap">
               <b className="text-[16px]">Partidas del mes</b>
-              <span className="text-[13px]" style={{ color: C.gris }}>Cada partida que mueve plata o deuda, con quién la marcó</span>
+              {rev && <span className="text-[13px]" style={{ color: C.gris }}>Gastos desde {$(rev.revisarDesde)} se revisan con factura · <Link href="/configuracion" className="font-bold underline underline-offset-2">Cambiar</Link></span>}
             </div>
             {!rev ? <p className="text-sm py-8 text-center" style={{ color: C.gris }}>Leyendo las partidas del mes…</p> : (
               <>
@@ -244,12 +256,13 @@ export default function Cierre({ usuario, onIrACuenta }) {
                   <input value={buscar} onChange={e => cambiarBuscar(e.target.value)} placeholder="Buscar concepto, persona, placa o valor" aria-label="Buscar partida"
                     className="h-10 rounded-xl px-3 text-sm bg-white flex-1 min-w-[200px]" style={campoEstilo} />
                 </div>
-                <MarcarSinAlerta visibles={visibles} marcas={marcas} marcarVarias={marcarVarias} cerrado={flujo !== 'revision'} />
                 {visibles.length === 0 && <p className="text-sm py-6 text-center" style={{ color: C.gris }}>{vista === 'pendientes' && cuenta.total ? 'No quedan partidas por revisar en esta vista.' : 'No hay partidas en esta vista.'}</p>}
+                {vista === 'pendientes' && <div className="flex flex-col">{grupos.map((g, i) => <GrupoRevision key={g.clave} g={g} primera={i === 0} marcas={marcas} marcar={marcar} marcarVarias={marcarVarias} bloqueada={flujo !== 'revision'} />)}</div>}
+                {vista === 'comprobadas' && <Comprobadas lista={visibles} />}
                 <div className="flex flex-col">
-                  {visibles.slice(0, mostrar).map((p, i) => <Partida key={p.clave} p={p} marca={marcas[p.clave]} marcar={marcar} primera={i === 0} bloqueada={flujo !== 'revision'} />)}
+                  {!agrupada && visibles.slice(0, mostrar).map((p, i) => <Partida key={p.clave} p={p} marca={marcas[p.clave]} marcar={marcar} primera={i === 0} bloqueada={flujo !== 'revision'} />)}
                 </div>
-                {visibles.length > mostrar && <Boton className="self-center" onClick={() => setMostrar(m => m + POR_PAGINA)}>Ver {Math.min(POR_PAGINA, visibles.length - mostrar)} más de {visibles.length - mostrar}</Boton>}
+                {!agrupada && visibles.length > mostrar && <Boton className="self-center" onClick={() => setMostrar(m => m + POR_PAGINA)}>Ver {Math.min(POR_PAGINA, visibles.length - mostrar)} más de {visibles.length - mostrar}</Boton>}
               </>
             )}
           </section>
@@ -352,19 +365,56 @@ function Grupo({ grupo, difGrupo, estado, decidir, guardando, usuario, cerrado }
 
 const Fila = ({ t, v }) => <div className="flex justify-between gap-3 text-[14px]"><span className="min-w-0" style={{ color: C.gris }}>{t}</span><b className="tabular-nums">{v}</b></div>
 
-function MarcarSinAlerta({ visibles, marcas, marcarVarias, cerrado }) {
-  const sinAlerta = visibles.filter(p => !marcas[p.clave] && !p.alertas.length)
-  const [seguro, setSeguro] = useState(false)
-  if (cerrado || sinAlerta.length < 2) return null
-  return seguro ? (
-    <div className="rounded-[14px] px-3 py-2.5 flex flex-wrap gap-2 items-center justify-between text-[13.5px]" style={{ background: C.suave }}>
-      <span>Se marcan como revisadas {sinAlerta.length} partidas de esta vista que no tienen alertas, a su nombre.</span>
-      <span className="flex gap-2"><Boton tono="tinta" onClick={() => { marcarVarias(sinAlerta.map(p => p.clave), 'revisado'); setSeguro(false) }}>Marcar {sinAlerta.length}</Boton><Boton tono="blanco" onClick={() => setSeguro(false)}>Cancelar</Boton></span>
+// Un proveedor, un empleado o un gasto: el total del mes, contra qué se compara
+// y un solo botón cuando coincide. Las partidas con alerta se deciden aparte.
+function GrupoRevision({ g, primera, marcas, marcar, marcarVarias, bloqueada }) {
+  const [abierto, setAbierto] = useState(false)
+  const una = g.items.length === 1
+  if (una) return <Partida p={g.items[0]} marca={marcas[g.items[0].clave]} marcar={marcar} primera={primera} bloqueada={bloqueada} contra={g.contra} />
+  const suma = (f) => g.items.filter(f).reduce((s, p) => s + Math.abs(p.valor), 0)
+  const compras = g.items.filter(p => p.clave.startsWith('compra:')), cruces = g.items.filter(p => p.clave.startsWith('cruce:')), pagos = g.items.filter(p => p.clave.startsWith('mov:'))
+  const partes = g.clave.startsWith('prov:') ? [['compra', 'compras', compras], ['pago', 'pagos', pagos], ['cruce o abono sin salida de caja', 'cruces o abonos sin salida de caja', cruces]].filter(([, , l]) => l.length).map(([u, n, l]) => `${l.length} ${l.length === 1 ? u : n} ${$(suma(p => l.includes(p)))}`) : [`${g.items.length} partidas`]
+  const sinAlerta = g.items.filter(p => !p.alertas.length)
+  return (
+    <div className="py-3 flex flex-col gap-2" style={{ borderTop: primera ? 0 : `1px solid ${C.linea}` }}>
+      <div className="grid gap-x-4 gap-y-2 items-start md:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="flex flex-col gap-1 min-w-0">
+          <b className="text-[15px]">{g.titulo}</b>
+          <span className="text-[13.5px] tabular-nums">{partes.join(' · ')}</span>
+          <span className="text-[12.5px]" style={{ color: C.gris }}>Se compara con: <b style={{ color: C.tinta }}>{g.contra}</b></span>
+          {g.alertas > 0 && <span className="text-[13px] font-semibold" style={{ color: C.rojo }}>{g.alertas === 1 ? '1 partida con alerta' : `${g.alertas} partidas con alerta`}</span>}
+        </div>
+        <div className="flex flex-col gap-2 md:items-end">
+          {partes.length === 1 && <b className="text-[17px] tabular-nums" style={titulo}>{$(g.valor)}</b>}
+          <span className="flex gap-2 flex-wrap">
+            <Boton tono="blanco" onClick={() => setAbierto(!abierto)}>{abierto ? 'Ocultar' : 'Ver partidas'}</Boton>
+            {!bloqueada && sinAlerta.length > 0 && <Boton tono="tinta" onClick={() => marcarVarias(sinAlerta.map(p => p.clave), 'revisado', `Comparado con: ${g.contra.toLowerCase()}`)}>{g.alertas ? `Coinciden las ${sinAlerta.length} sin alerta` : 'Coincide'}</Boton>}
+          </span>
+        </div>
+      </div>
+      {abierto && <div className="rounded-[14px] px-3" style={{ background: C.fondo }}>{g.items.map((p, i) => <Partida key={p.clave} p={p} marca={marcas[p.clave]} marcar={marcar} primera={i === 0} bloqueada={bloqueada} />)}</div>}
     </div>
-  ) : <Boton tono="blanco" className="self-start" onClick={() => setSeguro(true)}>Marcar revisadas las {sinAlerta.length} sin alerta</Boton>
+  )
 }
 
-function Partida({ p, marca, marcar, primera, bloqueada }) {
+// Lo que ya tiene respaldo, por razón. Se abre para mirar, no hay que marcarlo.
+function Comprobadas({ lista }) {
+  const [abierto, setAbierto] = useState(null)
+  return (
+    <div className="flex flex-col">
+      {Object.entries(SOPORTES).map(([k, n]) => [k, n, lista.filter(p => p.soporte?.tipo === k)]).filter(([, , l]) => l.length).map(([k, n, l], i) => (
+        <div key={k} style={{ borderTop: i ? `1px solid ${C.linea}` : 0 }}>
+          <button type="button" aria-expanded={abierto === k} onClick={() => setAbierto(abierto === k ? null : k)} className="w-full flex justify-between gap-3 py-3 text-left text-[14.5px]">
+            <span className="min-w-0"><b>{n}</b> <span style={{ color: C.gris }}>· {l.length}</span></span><b className="tabular-nums shrink-0">{$(l.reduce((s, p) => s + Math.abs(p.valor), 0))}</b>
+          </button>
+          {abierto === k && <div className="rounded-[14px] px-3 mb-3" style={{ background: C.fondo }}>{l.map((p, j) => <Partida key={p.clave} p={p} primera={j === 0} bloqueada />)}</div>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Partida({ p, marca, marcar, primera, bloqueada, contra }) {
   const [abierta, setAbierta] = useState(null)
   const [nota, setNota] = useState(marca?.nota || '')
   const signo = p.sentido === 'salida' ? '−' : p.valor > 0 && p.sentido === 'entrada' ? '+' : ''
@@ -386,6 +436,7 @@ function Partida({ p, marca, marcar, primera, bloqueada }) {
         </span>
         {p.detalle && <span className="text-[14px] break-words">{p.detalle}</span>}
         {meta.length > 0 && <span className="text-[12.5px]" style={{ color: C.gris }}>{meta.join(' · ')}</span>}
+        {contra && <span className="text-[12.5px]" style={{ color: C.gris }}>Se compara con: <b style={{ color: C.tinta }}>{contra}</b></span>}
         {p.alertas.map((a, i) => (
           <span key={i} className="text-[13px] font-semibold" style={{ color: a.tipo === 'repetido' || a.tipo === 'alto' ? C.rojo : C.ambar }}>{a.texto}</span>
         ))}
@@ -444,7 +495,7 @@ function Aprobacion({ flujo, todo, faltan, estado, usuario, mes, cuenta, cierre,
         <b className="text-[16px]">Aprobación de Gerencia</b>
         <Pill tono="ambar">Por aprobar</Pill>
       </div>
-      <span className="text-[14px]">Enviado por <b>{estado.enviado?.por}</b> el {fechaHora(estado.enviado?.at)}. {cuenta.revisadas} partidas revisadas{estado.motivoGrupo ? '; diferencia entre empresas aceptada con motivo' : ''}.</span>
+      <span className="text-[14px]">Enviado por <b>{estado.enviado?.por}</b> el {fechaHora(estado.enviado?.at)}. {cuenta.revisadas} partidas revisadas y {cuenta.comprobadas} que no requieren revisión{estado.motivoGrupo ? '; diferencia entre empresas aceptada con motivo' : ''}.</span>
       {usuario.gerencia ? (confirmar === 'devolver' ? (
         <div className="flex flex-col gap-2">
           <textarea value={motivo} onChange={e => setMotivo(e.target.value)} rows={2} placeholder="Qué falta revisar" className="w-full rounded-xl px-3 py-2 text-[14px]" style={campoEstilo} aria-label="Motivo para devolver a revisión" />

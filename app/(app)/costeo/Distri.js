@@ -11,11 +11,11 @@ const pct = (n) => `${n.toLocaleString('es-CO', { maximumFractionDigits: 1, mini
 const color = (m) => m < 15 ? C.rojo : m < 25 ? C.ambar : C.verde
 const PILL = { gris: [C.suave, C.gris], ambar: [C.ambarF, C.ambar], verde: [C.verdeF, C.verde], rojo: [C.rojoF, C.rojo] }
 const Pill = ({ tono = 'gris', children }) => <span className="inline-flex items-center text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap" style={{ background: PILL[tono][0], color: PILL[tono][1] }}>{children}</span>
-const PARTES = [['mercancia', 'Mercancía', 'var(--rojo)'], ['repartir', 'Costo de distribución', '#E9A23B'], ['otros', 'Cambios y obsequios', '#8C877C'], ['deja', 'Utilidad', '#2E5E3A']]
+const PARTES = [['mercancia', 'Mercancía', 'var(--rojo)'], ['repartir', 'Costo de distribución', '#E9A23B'], ['otros', 'Obsequios, descuentos y cambios', '#8C877C'], ['deja', 'Utilidad', '#2E5E3A']]
 
 export default function CostosDistri({ d }) {
   const [tab, setTab] = useState('mes')
-  const tot = d.filasRuta.reduce((s, r) => ({ ventas: s.ventas + r.ventas, mercancia: s.mercancia + r.mercancia, repartir: s.repartir + r.repartir, otros: s.otros + r.obsequios + r.perdidas, deja: s.deja + r.deja }), { ventas: 0, mercancia: 0, repartir: 0, otros: 0, deja: 0 })
+  const tot = d.filasRuta.reduce((s, r) => ({ ventas: s.ventas + r.ventas, mercancia: s.mercancia + r.mercancia, repartir: s.repartir + r.repartir, otros: s.otros + r.obsequios + r.descuentos + r.perdidas, deja: s.deja + r.deja }), { ventas: 0, mercancia: 0, repartir: 0, otros: 0, deja: 0 })
   const bajos = d.filasProducto.filter(f => f.unidades > 0 && f.margenPct != null && f.margenPct < 20)
   const faltan = []
   if (d.rutasSinVendedor.length) faltan.push({ t: '', x: `Sin costo laboral: ${d.rutasSinVendedor.join(', ')}. En Nómina → Empleados, cada vendedor debe estar registrado y ligado a su ruta.`, tono: 'rojo', e: 'Sin dato' })
@@ -70,17 +70,17 @@ export default function CostosDistri({ d }) {
 
       {tab === 'ruta' && (
         <div className={tarjeta + ' flex flex-col gap-2'}>
-          <div className="flex items-baseline justify-between gap-2 flex-wrap"><h3 className="text-[17px] font-extrabold" style={titulo}>Utilidad por ruta</h3><span className="text-[13px]" style={{ color: C.gris }}>Este mes</span></div>
+          <div className="flex items-baseline justify-between gap-2 flex-wrap"><h3 className="text-[17px] font-extrabold" style={titulo}>Utilidad por ruta</h3><span className="text-[13px]" style={{ color: C.gris }}>{new Date(d.mes + '-15T12:00:00').toLocaleDateString('es-CO', { month: 'long', year: 'numeric' })}</span></div>
           {d.filasRuta.length === 0 ? <p className="text-sm py-4" style={{ color: C.gris }}>Sin liquidaciones este mes</p> : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm min-w-[860px]">
                 <thead><tr className="text-xs uppercase tracking-wide" style={{ color: C.gris }}>
-                  <th className="py-2 px-2 text-left">Ruta</th><th className="py-2 px-2 text-right">Ventas</th><th className="py-2 px-2 text-right">Mercancía</th><th className="py-2 px-2 text-right">Margen</th><th className="py-2 px-2 text-right">Costo de distribución</th><th className="py-2 px-2 text-right">Cambios y obsequios</th><th className="py-2 px-2 text-right">Utilidad</th><th className="py-2 px-2" />
+                  <th className="py-2 px-2 text-left">Ruta</th><th className="py-2 px-2 text-right">Ventas</th><th className="py-2 px-2 text-right">Mercancía</th><th className="py-2 px-2 text-right">Margen</th><th className="py-2 px-2 text-right">Costo de distribución</th><th className="py-2 px-2 text-right">Obsequios, descuentos y cambios</th><th className="py-2 px-2 text-right">Utilidad</th><th className="py-2 px-2" />
                 </tr></thead>
                 <tbody>
                   {d.filasRuta.map(r => {
                     const dejaPct = r.ventas ? r.deja / r.ventas * 100 : 0
-                    const partes = { mercancia: r.mercancia, repartir: r.repartir, otros: r.obsequios + r.perdidas, deja: Math.max(0, r.deja) }
+                    const partes = { mercancia: r.mercancia, repartir: r.repartir, otros: r.obsequios + r.descuentos + r.perdidas, deja: Math.max(0, r.deja) }
                     return (
                       <tr key={r.id} className="border-t" style={{ borderColor: C.linea }}>
                         <td className="py-2.5 px-2"><b>{r.nombre}</b>{r.tipo === 'punto_venta' && <span className="block text-xs" style={{ color: C.gris }}>Punto de venta</span>}</td>
@@ -88,7 +88,7 @@ export default function CostosDistri({ d }) {
                         <td className="py-2.5 px-2 text-right tabular-nums">{$(r.mercancia)}{r.sinCosto > 0 && <span className="block text-xs" style={{ color: C.rojo }}>{$(r.sinCosto)} sin costo</span>}</td>
                         <td className="py-2.5 px-2 text-right tabular-nums">{r.ventas ? pct((r.ventas - r.mercancia) / r.ventas * 100) : '—'}</td>
                         <td className="py-2.5 px-2 text-right tabular-nums">{r.tipo === 'mostrador' ? <span style={{ color: C.gris }}>—</span> : <>{$(r.repartir)}<span className="block text-xs" style={{ color: C.gris }}>{r.vendedor == null ? 'sin costo laboral' : 'con costo laboral'}{r.gastosAnotados || r.tipo !== 'ruta' ? '' : ' · sin gastos'}</span></>}</td>
-                        <td className="py-2.5 px-2 text-right tabular-nums">{$(r.obsequios + r.perdidas)}</td>
+                        <td className="py-2.5 px-2 text-right tabular-nums">{$(r.obsequios + r.descuentos + r.perdidas)}</td>
                         <td className="py-2.5 px-2 text-right tabular-nums"><b>{$(r.deja)}</b><span className="block text-xs font-bold" style={{ color: color(dejaPct) }}>{r.ventas ? pct(dejaPct) : ''}</span></td>
                         <td className="py-2.5 px-2"><div className="flex h-2.5 rounded-full overflow-hidden gap-0.5 min-w-[120px]" role="img" aria-label={`De cada $100: ${PARTES.map(([k, n]) => `${n} ${r.ventas ? Math.round(partes[k] / r.ventas * 100) : 0}`).join(', ')}`} style={{ background: C.suave }}>
                           {PARTES.map(([k, , col]) => <i key={k} style={{ flex: partes[k] || 0.0001, background: col }} />)}
@@ -163,7 +163,7 @@ function Kpi({ rotulo, valor, nota, tono }) {
 
 // Reporte para Exportar (PDF presentable o Excel): margen por producto y lo que deja cada ruta.
 export function reporteDistri(d, empresa) {
-  const tot = d.filasRuta.reduce((s, r) => ({ ventas: s.ventas + r.ventas, mercancia: s.mercancia + r.mercancia, repartir: s.repartir + r.repartir, otros: s.otros + r.obsequios + r.perdidas, deja: s.deja + r.deja }), { ventas: 0, mercancia: 0, repartir: 0, otros: 0, deja: 0 })
+  const tot = d.filasRuta.reduce((s, r) => ({ ventas: s.ventas + r.ventas, mercancia: s.mercancia + r.mercancia, repartir: s.repartir + r.repartir, otros: s.otros + r.obsequios + r.descuentos + r.perdidas, deja: s.deja + r.deja }), { ventas: 0, mercancia: 0, repartir: 0, otros: 0, deja: 0 })
   const margen = tot.ventas ? (tot.ventas - tot.mercancia) / tot.ventas * 100 : null
   const periodo = new Date(d.mes + '-15T12:00:00').toLocaleDateString('es-CO', { month: 'long', year: 'numeric' }).replace(/^./, c => c.toUpperCase())
   return {
@@ -176,8 +176,8 @@ export function reporteDistri(d, empresa) {
         { rotulo: 'Gastos fijos del mes', valor: $(d.fijos || 0), valorNumero: d.fijos || 0, nota: 'Arriendo, luz, internet' },
       ] },
       { titulo: 'Utilidad por ruta', nota: '', tabla: {
-        columnas: [{ titulo: 'Ruta' }, { titulo: 'Ventas', tipo: 'pesos' }, { titulo: 'Mercancía', tipo: 'pesos' }, { titulo: 'Margen', tipo: 'pct' }, { titulo: 'Costo de distribución', tipo: 'pesos' }, { titulo: 'Cambios y obsequios', tipo: 'pesos' }, { titulo: 'Utilidad', tipo: 'pesos' }],
-        filas: d.filasRuta.map(r => [r.nombre, r.ventas, r.mercancia, r.ventas ? (r.ventas - r.mercancia) / r.ventas * 100 : null, r.tipo === 'mostrador' ? null : r.repartir, r.obsequios + r.perdidas, r.deja]),
+        columnas: [{ titulo: 'Ruta' }, { titulo: 'Ventas', tipo: 'pesos' }, { titulo: 'Mercancía', tipo: 'pesos' }, { titulo: 'Margen', tipo: 'pct' }, { titulo: 'Costo de distribución', tipo: 'pesos' }, { titulo: 'Obsequios, descuentos y cambios', tipo: 'pesos' }, { titulo: 'Utilidad', tipo: 'pesos' }],
+        filas: d.filasRuta.map(r => [r.nombre, r.ventas, r.mercancia, r.ventas ? (r.ventas - r.mercancia) / r.ventas * 100 : null, r.tipo === 'mostrador' ? null : r.repartir, r.obsequios + r.descuentos + r.perdidas, r.deja]),
         total: ['Todas', tot.ventas, tot.mercancia, margen, tot.repartir, tot.otros, tot.deja],
       } },
       { titulo: 'Margen por producto', nota: '', tabla: {

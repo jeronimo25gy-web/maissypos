@@ -6,6 +6,7 @@ import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { cargarResultado, cargarEmpresa, rango, mesAnterior } from '@/lib/finanzas'
 import { C, titulo } from './Paneles'
 import CampoMes from '@/components/CampoMes'
+import { diasDeOperacion } from '@/lib/rutas-dias'
 
 // El mes de una distribuidora: desglose de costos (variables y fijos) y punto
 // de equilibrio. Variables: lo que crece con cada venta (mercancía, cambios,
@@ -57,9 +58,12 @@ export default function EquilibrioDistri() {
   const fijosPE = fijosRef != null ? Math.max(fijosRef, totalFijo) : totalFijo
   const equilibrio = pctContrib > 0 ? fijosPE / (pctContrib / 100) : null
   const resultado = contribucion - totalFijo
-  const { dias } = rango(mes)
+  const { dias: diasCalendario } = rango(mes)
   const enCurso = mes === hoy.slice(0, 7)
-  const transcurridos = enCurso ? Number(hoy.slice(8, 10)) : dias
+  // En días de operación: los domingos y festivos no venden ni cuentan.
+  const desdeMes = `${mes}-01`, finMes = `${mes}-${String(diasCalendario).padStart(2, '0')}`
+  const dias = diasDeOperacion(desdeMes, finMes)
+  const transcurridos = enCurso ? diasDeOperacion(desdeMes, hoy) : dias
   const quedan = dias - transcurridos
   const faltan = equilibrio != null ? Math.max(0, equilibrio - ventas) : null
   const avance = equilibrio ? Math.min(100, ventas / equilibrio * 100) : 0
@@ -74,7 +78,7 @@ export default function EquilibrioDistri() {
       </div>
 
       <div className="grid gap-2.5" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))' }}>
-        <Tarjeta rotulo="Ventas del mes" valor={$(ventas)} nota={proyectado ? `Al ritmo actual cierra en ${$(proyectado)}` : `${transcurridos} días`} />
+        <Tarjeta rotulo="Ventas del mes" valor={$(ventas)} nota={proyectado ? `Al ritmo actual cierra en ${$(proyectado)}` : `${transcurridos} días de operación`} />
         <Tarjeta rotulo="Punto de equilibrio" valor={equilibrio != null ? $(equilibrio) : 'Sin margen'} nota={equilibrio != null ? `${$(equilibrio / dias)} por día${fijosRef != null && fijosPE > totalFijo ? ` · con los fijos de ${NOMBRE_MES[Number(mesAnterior(mes).slice(5, 7)) - 1]}, ${$(fijosPE)}` : ''}` : 'Los variables superan las ventas'} />
         <Tarjeta rotulo="Margen de contribución" valor={pct(pctContrib)} nota={`Deja ${$(contribucion)} para cubrir los fijos`} />
         <Tarjeta rotulo={enCurso ? 'Resultado a hoy' : 'Resultado del mes'} valor={$(resultado)} rojo={resultado < 0} oscura nota={enCurso ? 'Sin los fijos que faltan por pagar' : null} />
@@ -90,7 +94,7 @@ export default function EquilibrioDistri() {
             <div className="h-full rounded-full" style={{ width: `${avance}%`, background: faltan ? C.tinta : C.verde }} />
           </div>
           <span className="text-[14px]">{faltan
-            ? <>Faltan <b className="tabular-nums">{$(faltan)}</b> en ventas para cubrir los costos fijos{enCurso && quedan > 0 ? <>: <b className="tabular-nums">{$(faltan / quedan)}</b> por día en los {quedan} días que quedan</> : ''}.</>
+            ? <>Faltan <b className="tabular-nums">{$(faltan)}</b> en ventas para cubrir los costos fijos{enCurso && quedan > 0 ? <>: <b className="tabular-nums">{$(faltan / quedan)}</b> por día en los {quedan} días de operación que quedan</> : ''}.</>
             : <>Los costos fijos están cubiertos. Cada venta adicional deja <b>{pct(pctContrib)}</b> de utilidad.</>}</span>
         </div>
       )}

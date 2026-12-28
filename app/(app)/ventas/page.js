@@ -13,6 +13,7 @@ import ComprobanteVenta from '@/components/ComprobanteVenta'
 import DocumentoAEscala from '@/components/DocumentoAEscala'
 import { cuentaMostrador } from '@/lib/cuenta-pago'
 import RegistrarVenta from './RegistrarVenta'
+import CierreDia from './CierreDia'
 import { cargarPromos } from '@/lib/promociones'
 import { paginado } from '../../../lib/paginar'
 import CampoMes from '@/components/CampoMes'
@@ -117,7 +118,7 @@ export default function Ventas() {
     setVista('historial')
     cargarHistorial(mesHistorial)
   }
-  useDestino('vista', (v) => { if (v === 'historial') irAHistorial() }, !!usuario)
+  useDestino('vista', (v) => { if (v === 'historial') irAHistorial(); if (v === 'cierre') setVista('cierre') }, !!usuario)
 
   const cambiarMesHistorial = (mes) => {
     setMesHistorial(mes)
@@ -239,15 +240,15 @@ export default function Ventas() {
     <div style={{ background: 'var(--hoja)', minHeight: '100vh', color: '#1C1B19' }}>
       <PageHeader buscar="Mostrador" title="Mostrador" />
 
-      <div className={`p-4 mx-auto ${vista === 'registrar' ? 'max-w-6xl' : 'max-w-2xl'}`}>
+      <div className={`p-4 mx-auto ${vista !== 'historial' ? 'max-w-6xl' : 'max-w-2xl'}`}>
         <div className="flex gap-2 mb-4" role="group" aria-label="Vista">
-          {[['registrar', 'Registrar', () => setVista('registrar')], ['historial', 'Historial', irAHistorial]].map(([v, t, fn]) => (
+          {[['registrar', 'Registrar', () => setVista('registrar')], ['cierre', 'Cierre del día', () => setVista('cierre')], ['historial', 'Historial', irAHistorial]].map(([v, t, fn]) => (
             <button key={v} onClick={fn} aria-pressed={vista === v} className="px-4 min-h-[40px] rounded-full text-sm font-bold"
               style={vista === v ? { background: '#1C1B19', color: '#fff' } : { background: '#fff', color: '#5A5750' }}>{t}</button>
           ))}
         </div>
 
-        {vista === 'historial' ? (
+        {vista === 'cierre' ? <CierreDia usuario={usuario} /> : vista === 'historial' ? (
           <div>
             <div className="bg-white rounded-xl p-4 shadow-sm mb-4">
               <label className="text-xs font-bold text-gray-600 block mb-1">Mes</label>

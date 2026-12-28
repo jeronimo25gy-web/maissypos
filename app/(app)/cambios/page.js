@@ -15,6 +15,7 @@ import { cargarCostos } from '@/lib/costos'
 import { cambiosCalidad, costoCambio } from '@/lib/finanzas'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado, enTrozos } from '../../../lib/paginar'
+import { useDestino } from '@/lib/destino'
 import CorregirCambio, { corregible } from './CorregirCambio'
 
 const TIPOS = [
@@ -676,6 +677,9 @@ export default function Cambios() {
     return matchTipo && matchProv
   })
 
+  const irA = (v) => { if (v === 'pendientes') cargarPendientes(); if (v === 'por_reponer') cargarPorReponer(); if (v === 'historial') irAHistorial(); else setVista(v) }
+  useDestino('vista', (v) => { if (['pendientes', 'por_reponer', 'historial'].includes(v)) { vistaInicial.current = true; irA(v) } }, !!usuario)
+
   if (!usuario) return null
 
   // ---------- pantalla (linea de Mi ruta) ----------
@@ -731,7 +735,6 @@ export default function Cambios() {
   const masViejoReponer = porReponer.length ? Math.max(...porReponer.map(n => diasDesde(n.fecha))) : 0
   const descontadoMes = resumenProveedores.reduce((s, r) => s + r.total, 0)
   const pestanas = [['pendientes', 'Por clasificar', pendientes.length], ['nuevo', 'Registrar cambio', 0], ...(incluyeProveedor ? [['por_reponer', 'Por reponer', porReponer.length]] : []), ['historial', 'Historial y motivos', 0]]
-  const irA = (v) => { if (v === 'pendientes') cargarPendientes(); if (v === 'por_reponer') cargarPorReponer(); if (v === 'historial') irAHistorial(); else setVista(v) }
 
   return (
     <div style={{ background: C.fondo, minHeight: '100vh', color: C.tinta }}>

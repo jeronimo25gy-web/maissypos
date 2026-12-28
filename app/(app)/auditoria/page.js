@@ -1,11 +1,12 @@
 'use client'
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { PageHeader } from '@/components/ui'
-import { cargarRegistro, correrValidaciones, cargarRevisiones, revisar, VALIDACIONES, MODULOS_AUDITORIA } from '@/lib/auditoria'
+import { cargarRegistro, correrValidaciones, cargarRevisiones, revisar, respaldoDe, RESPALDOS, CONTRA, VALIDACIONES, MODULOS_AUDITORIA } from '@/lib/auditoria'
 
 // Auditoría: lo que Gerencia tiene por revisar (cambios de todos los módulos
 // con quién y por qué, y hallazgos de los controles), el historial de lo ya
@@ -68,9 +69,11 @@ export default function Auditoria() {
     if (!usuario) return
     const empresaId = getEmpresaId()
     recargarRevisiones()
-    cargarRegistro(empresaId, restar(hoy, DIAS))
-      .then(reg => { setRegistro(reg); return correrValidaciones(empresaId, hoy, reg) })
-      .then(setValid)
+    // Primero se cruza todo y después se muestra: así la lista solo trae lo que
+    // de verdad hay que mirar.
+    const reg = cargarRegistro(empresaId, restar(hoy, DIAS))
+    Promise.all([reg, correrValidaciones(empresaId, hoy, reg)])
+      .then(([r, v]) => { setRegistro(r.map(e => ({ ...e, respaldo: respaldoDe(e, v) }))); setValid(v) })
       .catch(e => setError(e.message))
   }, [usuario, hoy, recargarRevisiones])
 
@@ -136,7 +139,9 @@ function PorRevisar({ registro, valid, rev, marcar }) {
   const [ver, setVer] = useState(25)
   if (!registro || !rev) return <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Cargando…</p>
 
-  const pendientes = registro.filter(e => !estaRevisado(e.id, rev, e))
+  const sinRevisar = registro.filter(e => !estaRevisado(e.id, rev, e))
+  const pendientes = sinRevisar.filter(e => !e.respaldo)
+  const comprobados = sinRevisar.filter(e => e.respaldo)
   const falta = (e) => e.calidad !== 'ok' || !e.persona
   const lista = pendientes.filter(e => (!modulo || e.modulo === modulo) && (!soloFaltas || falta(e)))
   const porModulo = pendientes.reduce((m, e) => { m[e.modulo] = (m[e.modulo] || 0) + 1; return m }, {})
@@ -239,13 +244,46 @@ function PorRevisar({ registro, valid, rev, marcar }) {
                   </div>
                   {e.valor != null && Math.abs(e.valor) >= 1 && <b className="shrink-0 tabular-nums text-[14.5px]">{pesos(e.valor)}</b>}
                   <BotonRevisar compacto texto="Revisado" onRevisar={(nota) => marcar(itemsDe([e]), 'revisado', nota)} />
+                  {CONTRA[e.modulo] && <span className="basis-full text-[12.5px]" style={{ color: C.gris }}>Se compara con: <b style={{ color: C.tinta }}>{CONTRA[e.modulo][0]}</b> · <Link href={CONTRA[e.modulo][1]} className="font-bold underline underline-offset-2">Abrir {MODULOS_AUDITORIA[e.modulo]}</Link></span>}
                 </article>
               ))}
               {lista.length > ver && <button type="button" onClick={() => setVer(ver + 50)} className="w-full py-3 text-[13.5px] font-bold" style={{ borderTop: `1px solid ${C.linea}` }}>Ver más ({lista.length - ver})</button>}
             </div>
           )}
       </section>
+
+      {comprobados.length > 0 && <Comprobados lista={comprobados} />}
     </div>
+  )
+}
+
+// Lo que el sistema ya respaldó: se puede abrir, no hay que revisarlo.
+function Comprobados({ lista }) {
+  const [abierto, setAbierto] = useState(null)
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="font-extrabold text-[19px]" style={titulo}>Sin revisión pendiente · {lista.length.toLocaleString('es-CO')}</h2>
+      <div className="bg-white rounded-[18px] px-3.5">
+        {Object.entries(RESPALDOS).map(([k, nombre]) => [k, nombre, lista.filter(e => e.respaldo.tipo === k)]).filter(([, , l]) => l.length).map(([k, nombre, l], i) => (
+          <div key={k} style={{ borderTop: i ? `1px solid ${C.linea}` : 'none' }}>
+            <button type="button" aria-expanded={abierto === k} onClick={() => setAbierto(abierto === k ? null : k)} className="w-full flex justify-between items-center gap-3 py-3 text-left text-[14px]">
+              <span className="min-w-0 font-bold">{nombre}</span><b className="tabular-nums shrink-0">{l.length.toLocaleString('es-CO')}</b>
+            </button>
+            {abierto === k && (
+              <div className="pb-2">
+                {l.slice(0, 40).map(e => (
+                  <div key={e.id} className="py-2 text-[13px] leading-snug" style={{ borderTop: `1px solid ${C.linea}` }}>
+                    <b>{e.accion}</b> <span style={{ color: C.gris }}>· {cuando(e.fecha)} · {e.persona || 'Sin responsable'}{resumenCambio(e) ? ` · ${resumenCambio(e)}` : ''}</span>
+                    {k !== 'antes' && <span className="block" style={{ color: C.verde }}>{e.respaldo.texto}</span>}
+                  </div>
+                ))}
+                {l.length > 40 && <p className="text-[12.5px] py-2 m-0" style={{ color: C.gris, borderTop: `1px solid ${C.linea}` }}>Y {l.length - 40} más.</p>}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
   )
 }
 

@@ -11,6 +11,7 @@ import { cargarSalidasDelMes } from '@/lib/salidas'
 import { arqueoAlDia } from '../financiero/Arqueo'
 import { C, $, Pestanas, Pill } from '../gastos/ui'
 import Gastos from '../gastos/Gastos'
+import { useDestino } from '@/lib/destino'
 import Hoja from './Hoja'
 import Cierre from './Cierre'
 
@@ -72,6 +73,8 @@ export default function Caja() {
 
   const cambiarTab = (t) => { setTab(t); guardar('tab', t) }
   const escoger = (id) => { setCuentaId(id); guardar('cuenta', id) }
+  // El aviso de arqueo abre la cuenta que lo necesita.
+  useDestino('cuenta', (id) => { const c = datos.cuentas.find(x => x.id === id); if (c) { cambiarTab(c.tipo === 'efectivo' ? 'efectivo' : 'bancos'); escoger(id) } }, !!datos)
 
   if (!usuario) return null
   // Efectivo y bancos van en pestañas aparte: el efectivo se cuenta billete

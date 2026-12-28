@@ -5,16 +5,55 @@
 // vacío aunque el menú dijera 9 (descuadres de liquidaciones ya corregidas).
 
 import { useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { ALERTAS, ALERTAS_CUBIERTAS, marcarAlertaVista } from '@/lib/pendientes'
+import { cargarMisTareas } from '@/lib/tareas-rol'
 
 const TINTA = '#1C1B19', GRIS = '#5A5750'
 
 export const avisarPendientes = () => window.dispatchEvent(new Event('maissy:pendientes'))
 
 export default function AvisosModulo() {
+  return <><TareasModulo /><AvisosSueltos /></>
+}
+
+// Las tareas que cuenta la insignia del módulo, dichas ahí mismo y con el
+// enlace a la lista exacta: el número del menú siempre tiene explicación.
+function TareasModulo() {
+  const pathname = usePathname()
+  const ruta = '/' + (pathname || '').split('/').filter(Boolean)[0]
+  const [tareas, setTareas] = useState([])
+  useEffect(() => {
+    let vivo = true, u = null
+    const leer = () => {
+      try { u = JSON.parse(localStorage.getItem('maissy_usuario') || 'null') } catch { u = null }
+      const empresaId = getEmpresaId()
+      if (!empresaId || !u || !['admin', 'auxiliar'].includes(u.rol) || ['/tareas', '/ejecutivo'].includes(ruta)) return
+      cargarMisTareas(empresaId, u).then(l => vivo && setTareas(l.filter(t => !t.alertaId && t.href.split('?')[0] === ruta))).catch(() => {})
+    }
+    leer()
+    window.addEventListener('maissy:pendientes', leer)
+    return () => { vivo = false; window.removeEventListener('maissy:pendientes', leer) }
+  }, [ruta])
+  if (!tareas.length) return null
+  // Dentro del mismo módulo la página no se vuelve a montar: se le avisa el destino.
+  const ir = (href) => setTimeout(() => window.dispatchEvent(new CustomEvent('maissy:navegar', { detail: href })), 0)
+  return (
+    <section className="bg-white rounded-2xl px-4 py-1.5 flex flex-col" style={{ color: TINTA }} aria-label="Tareas de este módulo">
+      {tareas.map((t, i) => (
+        <div key={t.clave} className="flex items-center justify-between gap-3 py-1.5" style={{ borderTop: i ? '1px solid #E3E1D8' : 0 }}>
+          <span className="min-w-0 text-[13.5px] leading-snug flex items-baseline gap-2.5"><i className="w-2 h-2 rounded-full shrink-0" style={{ background: t.prioridad === 'alta' ? 'var(--rojo)' : t.prioridad === 'hoy' ? 'var(--acento)' : '#8C877C' }} /><b>{t.titulo}</b></span>
+          <Link href={t.href} onClick={() => ir(t.href)} className="shrink-0 text-[13px] font-bold underline underline-offset-4">Ver</Link>
+        </div>
+      ))}
+    </section>
+  )
+}
+
+function AvisosSueltos() {
   const pathname = usePathname()
   const ruta = '/' + (pathname || '').split('/').filter(Boolean)[0]
   // Las ventas anuladas ya tienen su propia lista en Rutas (Tickets anulados).

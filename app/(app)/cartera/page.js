@@ -1,7 +1,7 @@
 'use client'
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { useDestino } from '@/lib/destino'
+import { useDestino, mostrarFila } from '@/lib/destino'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { puedeVerModulo } from '@/lib/permisos'
@@ -78,6 +78,7 @@ export default function Cartera() {
   const [interna, setInterna] = useState(() => () => null)
   const [vista, setVista] = useState('pendientes')
   useDestino('vista', (v) => { if (['pendientes', 'grupo', 'transferencias', 'historial'].includes(v)) setVista(v) })
+  useDestino('estado', (v) => { if (['vencidos', 'atrasados', 'semana'].includes(v)) { setVista('pendientes'); setEstadoFiltro(v); mostrarFila('cartera-buscar', 500, 'start') } })
   // Lo que esta empresa le debe a la otra del grupo (factura de proveedor pendiente).
   const [debemosGrupo, setDebemosGrupo] = useState(null)
   useEffect(() => {
@@ -491,6 +492,7 @@ export default function Cartera() {
     && (!origenFiltro || origenDe(f).key === origenFiltro)
   let grupos = agruparPorCliente(deClientes.filter(pasa), hoy)
   if (estadoFiltro === 'vencidos') grupos = grupos.filter(g => g.estado.peor < 0)
+  if (estadoFiltro === 'atrasados') grupos = grupos.filter(g => g.estado.peor < -8)
   if (estadoFiltro === 'semana') grupos = grupos.filter(g => g.estado.peor >= 0 && g.estado.peor <= 7)
   if (estadoFiltro === 'sinCliente') grupos = grupos.filter(g => g.sinCliente)
   grupos.sort(orden === 'deuda' ? (a, b) => b.total - a.total : orden === 'nombre' ? (a, b) => a.nombre.localeCompare(b.nombre) : (a, b) => a.estado.peor - b.estado.peor || b.total - a.total)
@@ -856,7 +858,7 @@ export default function Cartera() {
 
         {vista === 'pendientes' && (
           <div className="flex flex-col gap-2.5">
-            <input type="search" value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="Buscar cliente, apto, edificio o barrio…"
+            <input id="cartera-buscar" type="search" value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="Buscar cliente, apto, edificio o barrio…"
               className={input} style={{ borderColor: C.linea, color: C.tinta }} />
             {vista === 'pendientes' && origenes.length > 1 && (
               <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
@@ -868,6 +870,7 @@ export default function Cartera() {
               <div className="flex flex-wrap gap-1.5 items-center">
                 {chip(!estadoFiltro, () => setEstadoFiltro(''), 'Todos', 'e0')}
                 {chip(estadoFiltro === 'vencidos', () => setEstadoFiltro(estadoFiltro === 'vencidos' ? '' : 'vencidos'), 'Vencidos', 'e1')}
+                {chip(estadoFiltro === 'atrasados', () => setEstadoFiltro(estadoFiltro === 'atrasados' ? '' : 'atrasados'), 'Más de 8 días', 'e1b')}
                 {chip(estadoFiltro === 'semana', () => setEstadoFiltro(estadoFiltro === 'semana' ? '' : 'semana'), 'Vencen esta semana', 'e2')}
                 {sinCliente.length > 0 && chip(estadoFiltro === 'sinCliente', () => setEstadoFiltro(estadoFiltro === 'sinCliente' ? '' : 'sinCliente'), `Sin cliente (${sinCliente.length})`, 'e3')}
                 <select value={orden} onChange={e => setOrden(e.target.value)} aria-label="Ordenar" className="ml-auto bg-white rounded-full px-3 min-h-[36px] text-[13px] font-bold outline-none" style={{ color: C.gris }}>

@@ -13,6 +13,7 @@ import { leerCantidad, sumarPaso, textoCantidad, registrarMitades, esPeso } from
 import { cargarLotes } from '@/lib/lotes'
 import { paginado } from '../../../lib/paginar'
 import { faltantesDeBodega, textoFaltante, avisoStock } from '@/lib/control-existencias'
+import { diasSinCerrar } from '@/lib/cierre-mostrador'
 
 // Venta de mostrador con la linea de Mi ruta. Se puede vender de las dos
 // empresas a la vez (arepas de Arepas Maissy y quesito de Distri): al
@@ -28,7 +29,7 @@ const corto = (nombre) => (nombre || '').replace(/ Maissy.*$/i, '').replace(/ SA
 const hora = (iso) => new Date(iso).toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: 'numeric', minute: '2-digit' })
 const PAGO = { efectivo: ['Efectivo', C.verde, C.verdeF], transferencia: ['Transferencia', C.tinta, '#E9E4D6'], fiado: ['Crédito', C.ambar, C.ambarF], nomina: ['Nómina', C.gris, C.fondo] }
 
-export default function RegistrarVenta({ usuario, onVerComprobante }) {
+export default function RegistrarVenta({ usuario, onVerComprobante, onCierre }) {
   const [empresas, setEmpresas] = useState([]) // accesibles, con sus productos, stock, promos y cuentas
   const [clientes, setClientes] = useState([])
   const [empleados, setEmpleados] = useState([])
@@ -46,11 +47,14 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
   const [sinStock, setSinStock] = useState(null) // { faltan: { empresa_id: [...] }, motivo } al intentar vender lo que no hay
   const [hoy, setHoy] = useState([])
   const [listo, setListo] = useState(null) // venta recien registrada
+  const [sinCerrar, setSinCerrar] = useState([]) // empresas con días de mostrador sin cerrar
   const [anulando, setAnulando] = useState(null) // { grupo, motivo }
   // Quien fabrica: de qué día de producción sale cada producto (como en el despacho).
   // Quien fabrica: dos casillas por producto, lote anterior y lote del día (como en el despacho).
   const [anterior, setAnterior] = useState({}) // 'empresa:sku' -> unidades del lote anterior (texto)
   const esAdmin = puedeAnular(usuario)
+  // Donde se exige el cierre, quien atiende cuenta sin ver el total del día.
+  const conteoCiego = !usuario?.gerencia && empresas.some(e => e.cierre_mostrador_desde && e.cierre_mostrador_desde <= obtenerFechaActual())
   const fechaHoy = obtenerFechaActual()
   const [diaVer, setDiaVer] = useState(fechaHoy) // Gerencia puede revisar y anular ventas de otros días
 
@@ -58,13 +62,13 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
 
   const cargar = async () => {
     const actual = getEmpresaId()
-    const { data: emps } = await supabase.from('empresas').select('id, nombre, logo_url, modelos, controla_existencias').eq('activo', true).order('nombre')
+    const { data: emps } = await supabase.from('empresas').select('id, nombre, logo_url, modelos, controla_existencias, cierre_mostrador_desde').eq('activo', true).order('nombre')
     const accesibles = (emps || []).filter(e => !usuario?.empresas || usuario.empresas.includes(e.id))
       .sort((a, b) => (b.id === actual) - (a.id === actual))
     const datos = await Promise.all(accesibles.map(async e => {
       const produce = (e.modelos || []).includes('produccion')
       const [{ data: prods }, stock, promos, { data: cts }, lotes, combos] = await Promise.all([
-        supabase.from('productos').select('id, sku, nombre, precio_venta, precio_empleado, precio_operario, orden_despacho, producto_espejo_id, por_mitades, por_peso').eq('estado', true).neq('tipo', 'materia_prima').eq('empresa_id', e.id),
+        supabase.from('productos').select('id, sku, nombre, precio_venta, precio_mostrador, precio_empleado, precio_operario, orden_despacho, producto_espejo_id, por_mitades, por_peso').eq('estado', true).neq('tipo', 'materia_prima').eq('empresa_id', e.id),
         calcularStockPorSku({ empresaId: e.id }).catch(() => ({})),
         cargarPromos(e.id),
         supabase.from('cuentas').select('id, nombre, tipo, mostrador').eq('estado', true).eq('empresa_id', e.id).order('tipo').order('nombre'),
@@ -74,10 +78,18 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
       registrarMitades(prods, e.id)
       return { ...e, produce, lotes: lotes || {}, combos: combos || {}, productos: ordenarPorDespacho(prods || []), stock: stock || {}, promos, cuentas: cts || [] }
     }))
-    // Las arepas de Distri ligadas a las de planta no se venden en el mostrador:
-    // allá se venden las de Arepas Maissy, a su precio.
+    // Un producto que está en las dos empresas (el que Distri le compra a la
+    // planta) sale una sola vez. Con precio de mostrador lo vende quien lo
+    // compró; sin él, quien lo fabrica. Las compras de empleados siempre salen
+    // de quien lo fabrica, a su precio de empleado.
     const idsVisibles = new Set(datos.flatMap(e => e.productos.map(p => p.id)))
-    datos.forEach(e => { e.productos = e.productos.filter(p => !(p.producto_espejo_id && idsVisibles.has(p.producto_espejo_id))) })
+    const revendidos = new Set(datos.flatMap(e => e.productos.filter(p => p.producto_espejo_id && Number(p.precio_mostrador) > 0).map(p => p.producto_espejo_id)))
+    datos.forEach(e => {
+      const ligado = (p) => p.producto_espejo_id && idsVisibles.has(p.producto_espejo_id)
+      e.productos = e.productos.filter(p => !ligado(p) || Number(p.precio_mostrador) > 0)
+        .map(p => ({ ...p, soloClientes: !!ligado(p), soloEmpleados: revendidos.has(p.id) }))
+    })
+    Promise.all(accesibles.map(async e => ({ e, dias: await diasSinCerrar(e) }))).then(l => setSinCerrar(l.filter(x => x.dias.length))).catch(() => {})
     setEmpresas(datos)
     const ids = accesibles.map(e => e.id)
     const [{ data: cls }, { data: empls }] = await Promise.all([
@@ -128,12 +140,15 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
     }
     const pac = pactados[e.id]?.[p.sku]
     if (pac) return { ...p, precio: pac, promo: null, pactado: true }
+    // El precio de mostrador ya es el final: las promos son de las rutas.
+    if (Number(p.precio_mostrador) > 0) return { ...p, precio: Number(p.precio_mostrador), promo: null }
     const promo = promoVigente(e.promos, p.sku, null, fechaHoy)
     return { ...p, precio: precioConPromo(Number(p.precio_venta || 0), promo), promo }
   }
 
+  const visible = (p) => esEmpleado ? !p.soloClientes : !p.soloEmpleados
   const partes = empresas.map(e => {
-    const items = e.productos.filter(p => cant[`${e.id}:${p.sku}`] > 0).map(p => ({ p: productoListo(e, p), n: cant[`${e.id}:${p.sku}`] }))
+    const items = e.productos.filter(p => visible(p) && cant[`${e.id}:${p.sku}`] > 0).map(p => ({ p: productoListo(e, p), n: cant[`${e.id}:${p.sku}`] }))
     const lineas = items.flatMap(({ p, n }) => armarLineas(p, n, p.promo))
     return { empresa: e, items, lineas, total: lineas.reduce((s, l) => s + l.subtotal, 0) }
   }).filter(x => x.items.length)
@@ -169,7 +184,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
   const limpiar = () => { setSinStock(null); setAnterior({}); setCant({}); setCliente(null); setPactados({}); setPago({ forma: 'efectivo', recibido: '', cuenta: '', llego: false }); setObservaciones(''); setEsEmpleado(false); setEmpleadoId('') }
 
   const registrar = async () => {
-    if (!partes.length) return
+    if (!partes.length || sinCerrar.length) return
     const forma = pago.forma
     if (forma === 'fiado' && !cliente) { alert('Para fiar escoge el cliente (o créalo en Maestros › Clientes).'); return }
     // Transferencia que ya llegó: entra a la cuenta. Si no se ha visto en el banco, queda por verificar.
@@ -340,10 +355,10 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
   // ---------- vista ----------
   const nombreEmpresa = (id) => corto(empresas.find(e => e.id === id)?.nombre)
   const variasEmpresas = empresas.length > 1
-  const grupos = ['Todo', ...new Set(empresas.filter(e => filtro.empresa === 'todas' || e.id === filtro.empresa).flatMap(e => e.productos.map(p => grupoDespacho(p))))]
+  const grupos = ['Todo', ...new Set(empresas.filter(e => filtro.empresa === 'todas' || e.id === filtro.empresa).flatMap(e => e.productos.filter(visible).map(p => grupoDespacho(p))))]
   const palabras = sinTildes(filtro.q).split(/\s+/).filter(Boolean)
   const tarjetas = empresas.filter(e => filtro.empresa === 'todas' || e.id === filtro.empresa).flatMap(e => e.productos
-    .filter(p => (filtro.grupo === 'Todo' || grupoDespacho(p) === filtro.grupo) && palabras.every(w => sinTildes(p.nombre).includes(w)))
+    .filter(p => visible(p) && (filtro.grupo === 'Todo' || grupoDespacho(p) === filtro.grupo) && palabras.every(w => sinTildes(p.nombre).includes(w)))
     .map(p => ({ e, p: productoListo(e, p) })))
   const qCli = sinTildes(buscaCliente || '').split(/\s+/).filter(Boolean)
   const resultadosCli = buscaCliente ? clientes.filter(c => { const t = sinTildes([c.nombre, c.telefono, c.nit, c.direccion, c.apto, c.barrio].join(' ')); return qCli.every(w => t.includes(w)) })
@@ -371,15 +386,25 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
         </div>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+      {sinCerrar.map(({ e, dias }) => (
+        <div key={e.id} className="rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3" style={{ background: C.rojoF }}>
+          <div className="min-w-0">
+            <p className="font-extrabold text-lg" style={{ ...titulo, color: '#8E1117' }}>Cierre de mostrador pendiente</p>
+            <p className="text-sm" style={{ color: '#8E1117' }}>{corto(e.nombre)} · {dias.map(f => new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long' })).join(', ')}. Las ventas se habilitan al cerrar.</p>
+          </div>
+          <button onClick={() => onCierre?.(e.id)} className="min-h-[42px] px-4 rounded-xl font-bold text-white" style={{ background: 'var(--primario)' }}>Hacer el cierre</button>
+        </div>
+      ))}
+
+      {!conteoCiego && <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
         {[['Hoy · ' + new Set(vigentes.map(v => v.grupo_id || v.id)).size + ' ventas', suma(() => true)], ['Efectivo', suma(v => v.forma_pago === 'efectivo')], ['Transferencia', suma(v => v.forma_pago === 'transferencia')], ['Crédito', suma(v => v.forma_pago === 'fiado')]].map(([et, va]) => (
           <div key={et} className="bg-white rounded-2xl px-3.5 py-3 min-w-0">
             <p className="text-[12.5px] font-bold" style={{ color: C.gris }}>{et}</p>
             <p className="font-extrabold text-2xl tabular-nums" style={titulo}>{fmt(va)}</p>
           </div>
         ))}
-      </div>
-      {variasEmpresas && suma(v => v.forma_pago === 'efectivo') > 0 && (
+      </div>}
+      {!conteoCiego && variasEmpresas && suma(v => v.forma_pago === 'efectivo') > 0 && (
         <p className="text-sm -mt-2 px-1" style={{ color: C.gris }}>
           En la caja: {empresas.map(e => `${corto(e.nombre)} ${fmt(suma(v => v.forma_pago === 'efectivo' && v.empresa_id === e.id))}`).join(' · ')}
         </p>
@@ -454,7 +479,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
             <div className="rounded-xl border-2 px-3 py-2.5 flex items-center justify-between gap-2" style={{ borderColor: C.linea }}>
               <div className="min-w-0">
                 <p className="font-bold truncate">{cliente ? cliente.nombre : 'Cliente ocasional'}</p>
-                <p className="text-[12.5px]" style={{ color: C.gris }}>{cliente ? [cliente.telefono, cliente.direccion, Object.values(pactados).some(m => Object.keys(m).length) ? 'con precio pactado' : null].filter(Boolean).join(' · ') || corto(nombreEmpresa(cliente.empresa_id)) : 'Escoge el cliente para fiar o para su descuento'}</p>
+                <p className="text-[12.5px]" style={{ color: C.gris }}>{cliente ? [cliente.telefono, cliente.direccion, Object.values(pactados).some(m => Object.keys(m).length) ? 'con precio pactado' : null].filter(Boolean).join(' · ') || corto(nombreEmpresa(cliente.empresa_id)) : 'Seleccione el cliente para venta a crédito o con descuento'}</p>
               </div>
               <div className="flex gap-2 shrink-0">
                 {cliente && <button onClick={() => { setCliente(null); setPactados({}) }} className="text-[13px] font-bold" style={{ color: C.gris }}>Quitar</button>}
@@ -561,7 +586,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
           <div className="flex justify-between items-baseline pt-2.5 border-t-[1.5px]" style={{ borderColor: C.tinta }}>
             <span className="font-bold">Total</span><b className="font-extrabold text-[30px] tabular-nums" style={titulo}>{fmt(total)}</b>
           </div>
-          <button onClick={registrar} disabled={guardando || !partes.length} className="hidden lg:block min-h-[54px] rounded-[14px] text-white font-extrabold text-base disabled:opacity-45" style={{ background: 'var(--primario)' }}>
+          <button onClick={registrar} disabled={guardando || !partes.length || sinCerrar.length > 0} className="hidden lg:block min-h-[54px] rounded-[14px] text-white font-extrabold text-base disabled:opacity-45" style={{ background: 'var(--primario)' }}>
             {textoRegistrar}
           </button>
         </aside>
@@ -613,7 +638,7 @@ export default function RegistrarVenta({ usuario, onVerComprobante }) {
 
       <div className="lg:hidden fixed bottom-0 inset-x-0 bg-white border-t flex items-center gap-2.5 z-20" style={{ borderColor: C.linea, padding: '10px 16px calc(10px + env(safe-area-inset-bottom, 0px))' }}>
         <span className="flex-1 font-extrabold text-[22px] tabular-nums" style={titulo}>{fmt(total)}</span>
-        <button onClick={registrar} disabled={guardando || !partes.length} className="min-h-[48px] px-5 rounded-[14px] text-white font-extrabold disabled:opacity-45" style={{ background: 'var(--primario)' }}>{textoRegistrar}</button>
+        <button onClick={registrar} disabled={guardando || !partes.length || sinCerrar.length > 0} className="min-h-[48px] px-5 rounded-[14px] text-white font-extrabold disabled:opacity-45" style={{ background: 'var(--primario)' }}>{textoRegistrar}</button>
       </div>
     </div>
   )

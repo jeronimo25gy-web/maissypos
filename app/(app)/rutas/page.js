@@ -11,6 +11,7 @@ import { DIAS, detalleCliente } from '@/lib/rutero'
 import { armarParadas, ordenDeParadas, etiquetaApto, primerNombre, FRECUENCIA_OBSEQUIO, porTorre, nombreTorre, horarioPunto } from '@/lib/paradas'
 import HoyEnLaCalle from './HoyEnLaCalle'
 import TicketsAnulados from './TicketsAnulados'
+import { ritmoDelMes } from '@/lib/rutas-dias'
 import { useDestino } from '@/lib/destino'
 import Puntos from './Puntos'
 import MapaRutas from './MapaRutas'
@@ -98,7 +99,7 @@ export default function Rutas() {
     if (!puedeVerModulo(u, 'rutas', ['admin', 'auxiliar'])) { router.push('/despacho'); return }
     setUsuario(u)
     const empresaId = getEmpresaId()
-    supabase.from('rutas').select('id, nombre').eq('estado', true).eq('empresa_id', empresaId).order('nombre')
+    supabase.from('rutas').select('id, nombre, dias_operacion').eq('estado', true).eq('empresa_id', empresaId).order('nombre')
       .then(({ data }) => { setRutas(data || []); if (data?.length) setRutaId(data[0].id) })
     supabase.from('productos').select('sku, nombre, precio_venta').eq('estado', true).neq('tipo', 'materia_prima').eq('empresa_id', empresaId).order('nombre')
       .then(({ data }) => setProductos(data || []))
@@ -172,12 +173,11 @@ export default function Rutas() {
     const clientes = new Set((rut || []).map(r => r.cliente_id))
     const compraron = new Set((compras14 || []).map(v => v.cliente_id).filter(c => clientes.has(c)))
     const compro = (vis || []).filter(v => v.resultado === 'compro').length
-    const diasMes = new Date(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)), 0).getDate()
     setResumen({
       vendedores: vends || [], vehiculo: (vehs || [])[0] || null,
       cartera: (cartera || []).reduce((s, f) => s + (f.saldo || 0), 0), creditos: (cartera || []).length,
       vencidos: (cartera || []).filter(f => f.fecha_pago && f.fecha_pago < hoy).length,
-      venta, meta: meta?.meta || 0, ritmo: Number(hoy.slice(8, 10)) / diasMes * 100,
+      venta, meta: meta?.meta || 0, ritmo: ritmoDelMes(mes, hoy, rutas.find(r => r.id === rutaId)),
       clientes: clientes.size, compraron: compraron.size, visitas: (vis || []).length, compro, obsequios,
     })
   }
