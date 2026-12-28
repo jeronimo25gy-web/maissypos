@@ -119,7 +119,7 @@ export default function Arqueo({ cuenta, datos, usuario, onCerrar, onListo }) {
           <b className="text-[14px]">Arqueos anteriores</b>
           {historial.map(a => (
             <p key={a.id} className="text-[12.5px] m-0" style={{ color: C.gris }}>
-              {new Date(a.fecha + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' })} · {a.decision === 'cuadra' ? 'Cuadró' : `${a.diferencia < 0 ? 'Faltaron' : 'Sobraron'} ${$(Math.abs(a.diferencia))} · ${a.decision === 'cargo' ? `cargado a ${nombre(a.empleado_id)}` : 'ajustado'}`}{a.motivo ? ` · ${a.motivo}` : ''} · {a.usuario}
+              {new Date(a.fecha + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' })} · {a.decision === 'cuadra' ? 'Cuadró' : `${a.diferencia < 0 ? 'Faltaron' : 'Sobraron'} ${$(Math.abs(a.diferencia))} · ${a.decision === 'cargo' ? `cargado a ${nombre(a.empleado_id)}` : a.decision === 'revision' ? 'en revisión' : 'ajustado'}`}{a.motivo ? ` · ${a.motivo}` : ''} · {a.usuario}
             </p>
           ))}
         </div>

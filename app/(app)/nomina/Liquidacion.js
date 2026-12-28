@@ -3,7 +3,7 @@ import { useState, useEffect, useCallback, useRef, Fragment } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
-import { nombreQuincena, nombreMesQ, textoRango, esCalendario, obligaciones, NOMBRE_TIPO, tipoEmpleado, guardarParametrosParte, rangoQuincena } from '@/lib/nomina'
+import { nombreQuincena, nombreMesQ, textoRango, esCalendario, obligaciones, cargarAdelantos, NOMBRE_TIPO, tipoEmpleado, guardarParametrosParte, rangoQuincena } from '@/lib/nomina'
 import CampoFecha from '@/components/CampoFecha'
 import InputDinero from '@/components/InputDinero'
 import { cargarDescuentos, cargarComisionPorRuta, cargarPrestamos, liquidar, rangoTodos, cargarAFavor, cargarAplazados, claveDescuento, siguienteQuincena, nombreQCorto, agruparConceptos, cargarPrimas, saldoPrima } from './datos'
@@ -48,7 +48,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
     if (otraQuincena) setD(null)
     const empresaId = getEmpresaId()
     const { desde, hasta } = rangoTodos(activos, mes, q)
-    const [{ data: pagos }, { data: novedades }, { data: incapacidades }, prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem] = await Promise.all([
+    const [{ data: pagos }, { data: novedades }, { data: incapacidades }, prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem, adelantos] = await Promise.all([
       supabase.from('nomina_pagos').select('*').eq('empresa_id', empresaId).eq('periodo', mes),
       supabase.from('nomina_novedades').select('*').eq('empresa_id', empresaId).eq('periodo', mes),
       supabase.from('nomina_incapacidades').select('*').eq('empresa_id', empresaId).eq('anulada', false),
@@ -58,13 +58,14 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
       cargarAFavor(activos, inicio && inicio < desde ? inicio : desde, hasta),
       cargarAplazados(mes, q),
       cargarPrimas(mes),
+      cargarAdelantos(empresaId),
     ])
     // Pagos de esta quincena; un pago mensual anterior cubre las dos.
     const pagado = {}
     ;(pagos || []).forEach(x => { if (x.quincena === q || x.quincena == null) pagado[x.empleado_id] = x })
     if (otraQuincena) { setCuotas({}); setPrimaValores({}) }
     cargadaPara.current = `${mes}-${q}`
-    setD({ pagado, novedades: novedades || [], incapacidades: incapacidades || [], prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem })
+    setD({ pagado, novedades: novedades || [], incapacidades: incapacidades || [], prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem, adelantos })
   }, [mes, q, empleados]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar() }, [cargar])
 
@@ -85,7 +86,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const fPago = (pendientes.length ? pendientes : filas).map(f => f.l.hasta).sort()[0] || `${mes}-15`
   const faltan = Math.round((new Date(fPago + 'T12:00:00') - new Date(hoy + 'T12:00:00')) / 864e5)
   const hasta90 = new Date(Date.now() + 90 * 864e5).toLocaleDateString('en-CA')
-  const calendario = obligaciones(todosActivos, p, hoy, hasta90)
+  const calendario = obligaciones(todosActivos, p, hoy, hasta90, null, d?.adelantos)
   const fechaPorDefecto = fPago < hoy ? fPago : hoy
   const fechaUsar = fechaPago && fechaPago <= hoy ? fechaPago : fechaPorDefecto
 

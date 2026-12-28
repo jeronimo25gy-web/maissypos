@@ -55,7 +55,7 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
   const guardarArqueo = async () => {
     if (!escrito) { setError(efectivo ? 'Escriba cuántos billetes y monedas hay.' : 'Escriba el saldo que muestra el banco.'); return }
     const dec = cuadra ? 'cuadra' : decision
-    if (!dec) { setError('Escoja si se le carga al encargado o se ajusta la cuenta.'); return }
+    if (!dec) { setError('Escoja qué hacer con la diferencia.'); return }
     if (dec === 'ajuste' && !motivo.trim()) { setError('Escriba el motivo del ajuste.'); return }
     setGuardando(true); setError('')
     const empresaId = getEmpresaId()
@@ -66,7 +66,7 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
         decision: dec, empleado_id: dec === 'cargo' ? encargado.id : null, motivo: motivo.trim() || null, usuario: usuario.nombre, conteo: detalle,
       }).select('id').single()
       if (e1) throw e1
-      if (dec !== 'cuadra') {
+      if (dec === 'cargo' || dec === 'ajuste') {
         const { error: e2 } = await supabase.from('movimientos_tesoreria').insert({
           empresa_id: empresaId, cuenta_id: cuenta.id, fecha, tipo: dif > 0 ? 'entrada' : 'salida', monto: Math.abs(dif),
           concepto: dec === 'cargo' ? `Faltante de arqueo cargado a ${encargado.nombre}` : `Ajuste de arqueo: ${motivo.trim()}`, referencia_tipo: 'arqueo', referencia_id: arq.id,
@@ -81,7 +81,7 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
         if (e3) throw e3
       }
       setConteo({}); setBanco(''); setDecision(''); setMotivo('')
-      setAviso(dec === 'cuadra' ? 'Arqueo guardado: la cuenta cuadra.' : `Arqueo guardado con diferencia de ${$(dif)}.`)
+      setAviso(dec === 'cuadra' ? 'Arqueo guardado: la cuenta cuadra.' : dec === 'revision' ? `Arqueo guardado en revisión: ${$(Math.abs(dif))} por explicar. El saldo del sistema no cambió.` : `Arqueo guardado con diferencia de ${$(dif)}.`)
       await onCambio()
     } catch (e) { setError('No se pudo guardar: ' + (e.message || e)) }
     setGuardando(false)
@@ -148,7 +148,7 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
           </div>
           {arqueosDia.map(a => (
             <div key={a.id} className="rounded-xl px-3 py-2 text-[13.5px] flex justify-between gap-2 flex-wrap" style={{ background: a.decision === 'cuadra' ? C.verdeF : C.ambarF }}>
-              <span><b>{a.decision === 'cuadra' ? 'Cuadró' : a.decision === 'cargo' ? 'Faltante cargado al encargado' : 'Ajustada'}</b> · {$(a.saldo_contado)}{a.motivo ? ` · ${a.motivo}` : ''}</span>
+              <span><b>{a.decision === 'cuadra' ? 'Cuadró' : a.decision === 'cargo' ? 'Faltante cargado al encargado' : a.decision === 'revision' ? `En revisión, ${a.diferencia < 0 ? 'faltan' : 'sobran'} ${$(Math.abs(a.diferencia))}` : 'Ajustada'}</b> · {efectivo ? 'contado' : 'banco'} {$(a.saldo_contado)}{a.motivo ? ` · ${a.motivo}` : ''}</span>
               <span style={{ color: C.gris }}>{a.usuario} {hora(a.created_at)}</span>
             </div>
           ))}
@@ -171,7 +171,11 @@ export default function Hoja({ cuenta, datos, fecha, setFecha, usuario, onCambio
           </div>
           {escrito && !cuadra && (
             <div className="flex flex-col gap-2">
-              <div className="grid gap-2 grid-cols-1 min-[480px]:grid-cols-2" role="radiogroup" aria-label="Qué hacer con la diferencia">
+              <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))' }} role="radiogroup" aria-label="Qué hacer con la diferencia">
+                <button type="button" role="radio" aria-checked={decision === 'revision'} onClick={() => setDecision('revision')} className="rounded-xl px-3 py-2 text-left min-h-[56px]"
+                  style={decision === 'revision' ? { background: '#fff', boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { background: C.suave }}>
+                  <b className="block text-[14px]">Dejar en revisión</b><span className="text-[12px]" style={{ color: C.gris }}>El saldo no cambia</span>
+                </button>
                 {dif < 0 && (
                   <button type="button" role="radio" aria-checked={decision === 'cargo'} disabled={!encargado} onClick={() => setDecision('cargo')} className="rounded-xl px-3 py-2 text-left min-h-[56px] disabled:opacity-40"
                     style={decision === 'cargo' ? { background: '#fff', boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { background: C.suave }}>

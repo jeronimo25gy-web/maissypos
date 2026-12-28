@@ -113,7 +113,7 @@ export default function Caja() {
                 const entra = deHoy.filter(m => m.tipo === 'entrada').reduce((s, m) => s + Number(m.monto || 0), 0)
                 const sale = deHoy.filter(m => m.tipo !== 'entrada').reduce((s, m) => s + Number(m.monto || 0), 0)
                 const dias = c.ultimoArqueo ? Math.round((new Date(hoy + 'T12:00:00') - new Date(c.ultimoArqueo.fecha + 'T12:00:00')) / 864e5) : null
-                const estado = alDia(c) ? ['verde', c.tipo === 'efectivo' ? 'Arqueada hoy' : 'Arqueada esta semana']
+                const estado = c.ultimoArqueo?.decision === 'revision' ? ['ambar', `En revisión: ${c.ultimoArqueo.diferencia < 0 ? 'faltan' : 'sobran'} ${$(Math.abs(c.ultimoArqueo.diferencia))}`] : alDia(c) ? ['verde', c.tipo === 'efectivo' ? 'Arqueada hoy' : 'Arqueada esta semana']
                   : dias == null ? ['rojo', 'Sin arqueos'] : dias > (c.tipo === 'efectivo' ? 1 : 7) ? ['rojo', `Sin arqueo hace ${dias} días`] : ['ambar', 'Arqueo pendiente']
                 return (
                   <button key={c.id} type="button" role="radio" aria-checked={activa} onClick={() => { escoger(c.id); setTimeout(() => document.getElementById('hoja-cuenta')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60) }} data-fila

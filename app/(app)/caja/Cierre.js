@@ -57,7 +57,7 @@ export default function Cierre({ usuario, onIrACuenta }) {
     const saldos = (cuentas || []).map(c => ({
       ...c,
       saldo: Number(c.saldo_inicial || 0) + (movs || []).filter(m => m.cuenta_id === c.id).reduce((s, m) => s + (m.tipo === 'entrada' ? 1 : -1) * Number(m.monto || 0), 0),
-      arqueo: (arqueos || []).find(a => a.cuenta_id === c.id) || null,
+      arqueo: (arqueos || []).find(a => a.cuenta_id === c.id && a.decision !== 'revision') || null,
       quieta: !(movs || []).some(m => m.cuenta_id === c.id && m.fecha >= desde),
     }))
     setD({ cierre, transf: transf || [], desp: desp || [], porAprobar: porAprobar || [], saldos, hasta })
