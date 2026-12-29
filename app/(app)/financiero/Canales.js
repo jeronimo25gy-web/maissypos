@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { cargarHistoriaCanales } from '@/lib/finanzas'
+import { cargarHistoriaCanales, mesAnterior } from '@/lib/finanzas'
 import { C, $, titulo } from '../gastos/ui'
 import DetalleRenglon, { tieneDetalle } from './DetalleRenglon'
 
@@ -66,9 +66,13 @@ export function ResumenCanales({ canales, anteriores, onVer }) {
 
 const DE_RENGLON = { Ventas: 'dias', 'Mercancía': 'productos', Margen: 'productos', 'Gastos de ruta': 'gastos', Vendedor: 'vendedor', 'Pérdidas': 'perdidas' }
 
-function DetalleRuta({ r, antes, historia, mes }) {
+function DetalleRuta({ r, antes: anterior, historia, mes }) {
   const [renglon, setRenglon] = useState(null)
+  const [contra, setContra] = useState(null) // mes escogido en las barras; sin escoger, el anterior
   const meses = [...(historia || []).map(h => ({ mes: h.mes, r: h.canales.flatMap(c => c.detalle).find(x => x.id === r.id) })), { mes, r }].filter(x => x.r).sort((a, b) => a.mes.localeCompare(b.mes))
+  const elegido = contra && contra !== mes ? meses.find(x => x.mes === contra) : null
+  const antes = elegido ? elegido.r : anterior
+  const comparado = elegido ? elegido.mes : anterior ? mesAnterior(mes) : null
   const tope = Math.max(1, ...meses.map(x => Math.abs(x.r.deja)))
   const lineas = [['Ventas', r.ventas, antes?.ventas], ['Mercancía', -r.costo, antes && -antes.costo], ['Margen', r.margen, antes?.margen, true],
     ...(r.gastos || antes?.gastos ? [['Gastos de ruta', -r.gastos, antes && -antes.gastos]] : []), ...(r.vendedor || antes?.vendedor ? [['Vendedor', -r.vendedor, antes && -antes.vendedor]] : []),
@@ -76,33 +80,37 @@ function DetalleRuta({ r, antes, historia, mes }) {
   return (
     <div className="grid gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] rounded-2xl p-3.5 mb-2" style={{ background: C.suave }}>
       <div>
-        <div className="grid grid-cols-[minmax(0,1fr)_84px_84px] sm:grid-cols-[minmax(0,1fr)_104px_104px] gap-2 text-[12.5px] font-bold pb-1" style={{ color: C.gris }}><span /><span className="text-right first-letter:uppercase">{nombreMes(mes, true)}</span><span className="text-right">Mes anterior</span></div>
+        <div className="grid grid-cols-[minmax(0,1fr)_92px_92px] sm:grid-cols-[minmax(0,1fr)_104px_104px] gap-2 text-[12.5px] font-bold pb-1" style={{ color: C.gris }}><span /><span className="text-right first-letter:uppercase">{nombreMes(mes, true)}</span><span className="text-right first-letter:uppercase">{comparado ? nombreMes(comparado, true) : 'Mes anterior'}</span></div>
         {lineas.map(([n, v, a, f]) => {
           const abre = tieneDetalle(r, DE_RENGLON[n]), ab = abre && renglon === n
           const Fila = abre ? 'button' : 'div'
           return (
             <Fila key={n} {...(abre ? { type: 'button', 'aria-expanded': ab, onClick: () => setRenglon(ab ? null : n) } : {})}
-              className={`w-full text-left grid grid-cols-[minmax(0,1fr)_84px_84px] sm:grid-cols-[minmax(0,1fr)_104px_104px] gap-2 py-1.5 min-h-[40px] items-center text-[12.5px] sm:text-sm tabular-nums ${abre ? 'hover:bg-white' : ''}`} style={{ borderTop: `1px solid ${C.linea}`, background: ab ? '#fff' : undefined }}>
+              className={`w-full text-left grid grid-cols-[minmax(0,1fr)_92px_92px] sm:grid-cols-[minmax(0,1fr)_104px_104px] gap-2 py-1.5 min-h-[40px] items-center text-[12.5px] sm:text-sm tabular-nums ${abre ? 'hover:bg-white' : ''}`} style={{ borderTop: `1px solid ${C.linea}`, background: ab ? '#fff' : undefined }}>
               <span className={`flex items-center gap-1.5 ${f ? 'font-bold' : ''}`}><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0 transition-transform" style={{ transform: ab ? 'rotate(90deg)' : 'none', visibility: abre ? 'visible' : 'hidden' }}><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>{n}</span>
-              <b className="text-right" style={{ color: n === 'Utilidad' && v < 0 ? C.rojo : C.tinta }}>{$(v)}</b><span className="text-right" style={{ color: C.gris }}>{a != null ? $(a) : '—'}</span>
+              <b className="text-right whitespace-nowrap" style={{ color: n === 'Utilidad' && v < 0 ? C.rojo : C.tinta }}>{$(v)}</b><span className="text-right whitespace-nowrap" style={{ color: C.gris }}>{a != null ? $(a) : '—'}</span>
             </Fila>
           )
         })}
         {(r.obsequios > 0 || r.descuentos > 0) && <p className="text-[12.5px] pt-1.5" style={{ color: C.gris }}>Las ventas ya descuentan {[r.obsequios > 0 && `obsequios por ${$(r.obsequios)}`, r.descuentos > 0 && `descuentos por ${$(r.descuentos)}`].filter(Boolean).join(' y ')}</p>}
         {r.sinCosto > 0 && <p className="text-[12.5px] pt-1.5" style={{ color: C.rojo }}>{$(r.sinCosto)} vendidos en productos sin costo registrado</p>}
       </div>
-      {renglon && <div className="md:order-last md:col-span-2 min-w-0"><DetalleRenglon cual={DE_RENGLON[renglon]} r={r} antes={antes} /></div>}
-      <div className="flex flex-col gap-2">
+      {renglon && <div className="md:order-last md:col-span-2 min-w-0"><DetalleRenglon cual={DE_RENGLON[renglon]} r={r} antes={antes} mes={nombreMes(mes, true)} mesAntes={comparado ? nombreMes(comparado, true) : 'Anterior'} /></div>}
+      <div className="order-first md:order-none flex flex-col gap-2">
         <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>Utilidad por mes</span>
         {meses.length < 2 && !historia ? <span className="text-sm" style={{ color: C.gris }}>Cargando…</span> : (
           <div className="flex items-end gap-2 h-full min-h-[130px]">
-            {meses.map(x => (
-              <div key={x.mes} className="flex-1 max-w-[84px] flex flex-col items-center justify-end gap-1 h-full min-w-0">
-                <span className="text-[11.5px] font-bold tabular-nums whitespace-nowrap">{(x.r.deja / 1e6).toLocaleString('es-CO', { maximumFractionDigits: 1 })} M</span>
-                <i className="w-full rounded-t-md" style={{ height: Math.max(4, Math.abs(x.r.deja) / tope * 90), background: x.r.deja < 0 ? C.rojo : x.mes === mes ? '#2E5E3A' : '#A9BDAE' }} />
-                <span className="text-[12px]" style={{ color: C.gris }}>{nombreMes(x.mes)}</span>
-              </div>
-            ))}
+            {meses.map(x => {
+              const actual = x.mes === mes, comp = x.mes === comparado
+              return (
+                <button key={x.mes} type="button" disabled={actual} aria-pressed={comp} aria-label={actual ? undefined : `Comparar con ${nombreMes(x.mes, true)}`} onClick={() => setContra(x.mes)}
+                  className={`flex-1 max-w-[84px] flex flex-col items-center justify-end gap-1 h-full min-w-0 rounded-xl px-1.5 pt-2 pb-1 ${actual ? '' : 'hover:bg-white'}`} style={{ border: `1.5px solid ${comp ? C.tinta : 'transparent'}`, background: comp ? '#fff' : undefined, color: C.tinta }}>
+                  <span className="text-[11.5px] font-bold tabular-nums whitespace-nowrap">{(x.r.deja / 1e6).toLocaleString('es-CO', { maximumFractionDigits: 1 })} M</span>
+                  <i className="w-full rounded-t-md" style={{ height: Math.max(4, Math.abs(x.r.deja) / tope * 90), background: x.r.deja < 0 ? C.rojo : actual ? '#2E5E3A' : '#A9BDAE' }} />
+                  <span className={`text-[12px] ${comp || actual ? 'font-bold' : ''}`} style={{ color: comp || actual ? C.tinta : C.gris }}>{nombreMes(x.mes)}</span>
+                </button>
+              )
+            })}
           </div>
         )}
       </div>

@@ -31,7 +31,7 @@ function Recorte({ lista, cuantos = 12, children }) {
   </>
 }
 
-function Gastos({ det, antes }) {
+function Gastos({ det, antes, mes, mesAntes }) {
   const porCat = (d) => (d?.gastos || []).reduce((m, g) => { m[g.categoria] = (m[g.categoria] || 0) + g.valor; return m }, {})
   const a = porCat(det), b = porCat(antes)
   const cats = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort((x, y) => (a[y] || 0) - (a[x] || 0))
@@ -39,9 +39,9 @@ function Gastos({ det, antes }) {
   return (
     <div className="grid gap-x-6 gap-y-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] items-start">
       <div className="tabular-nums">
-        <div className="grid grid-cols-[minmax(0,1fr)_84px_84px] gap-2 pb-1 text-[12.5px] font-bold" style={{ color: C.gris }}><span>Categoría</span><span className="text-right">Este mes</span><span className="text-right">Anterior</span></div>
+        <div className="grid grid-cols-[minmax(0,1fr)_70px_70px] sm:grid-cols-[minmax(0,1fr)_84px_84px] gap-1.5 sm:gap-2 pb-1 text-[12.5px] font-bold" style={{ color: C.gris }}><span>Categoría</span><span className="text-right first-letter:uppercase">{mes}</span><span className="text-right first-letter:uppercase">{mesAntes}</span></div>
         {cats.map(k => (
-          <div key={k} className="grid grid-cols-[minmax(0,1fr)_84px_84px] gap-2 py-2 text-[13.5px]" style={{ borderTop: `1px solid ${C.linea}` }}>
+          <div key={k} className="grid grid-cols-[minmax(0,1fr)_70px_70px] sm:grid-cols-[minmax(0,1fr)_84px_84px] gap-1.5 sm:gap-2 py-2 text-[13.5px]" style={{ borderTop: `1px solid ${C.linea}` }}>
             <span className="min-w-0 break-words">{k}</span><b className="text-right">{a[k] ? $(a[k]) : '—'}</b><span className="text-right" style={{ color: C.gris }}>{b[k] ? $(b[k]) : '—'}</span>
           </div>
         ))}
@@ -60,18 +60,18 @@ function Gastos({ det, antes }) {
   )
 }
 
-function Productos({ det, antes, r }) {
+function Productos({ det, antes, r, mesAntes }) {
   const lista = Object.values(det.productos).sort((a, b) => b.venta - a.venta)
   const cols = 'grid grid-cols-[minmax(0,1fr)_92px] md:grid-cols-[minmax(0,1.6fr)_80px_80px_110px_110px_110px_64px] gap-x-3'
   const descuentos = r.obsequios + r.descuentos
   return (
     <div className="tabular-nums">
-      <div className={`${cols} hidden md:grid pb-1 text-[12.5px] font-bold text-right`} style={{ color: C.gris }}><span className="text-left">Producto</span><span>Unidades</span><span>Anterior</span><span>Venta</span><span>Costo</span><span>Margen</span><span>%</span></div>
+      <div className={`${cols} hidden md:grid pb-1 text-[12.5px] font-bold text-right`} style={{ color: C.gris }}><span className="text-left">Producto</span><span>Unidades</span><span className="first-letter:uppercase">{mesAntes}</span><span>Venta</span><span>Costo</span><span>Margen</span><span>%</span></div>
       <Recorte lista={lista}>{x => {
         const m = x.venta - x.costo, p = x.venta && !x.sinCosto ? m / x.venta * 100 : null, ant = antes?.productos[x.sku]?.unidades
         return (
           <div key={x.sku} className={`${cols} py-2 text-[13.5px] items-center`} style={{ borderTop: `1px solid ${C.linea}` }}>
-            <Texto principal={x.nombre} nota={<span className="md:hidden">{num(x.unidades)} und · venta {$(x.venta)}{ant != null ? ` · antes ${num(ant)} und` : ''}</span>} />
+            <Texto principal={x.nombre} nota={<span className="md:hidden">{num(x.unidades)} und · venta {$(x.venta)}{ant != null ? ` · ${mesAntes} ${num(ant)} und` : ''}</span>} />
             <span className="hidden md:block text-right">{num(x.unidades)}</span>
             <span className="hidden md:block text-right" style={{ color: C.gris }}>{ant != null ? num(ant) : '—'}</span>
             <span className="hidden md:block text-right">{$(x.venta)}</span>
@@ -145,13 +145,13 @@ const Perdidas = ({ det }) => (
 const TITULOS = { dias: 'Ventas por día', productos: 'Productos vendidos', gastos: 'Gastos de ruta', vendedor: 'Costo del vendedor', perdidas: 'Pérdidas' }
 export const tieneDetalle = (r, k) => !!r.det && ({ dias: Object.keys(r.det.dias), productos: Object.keys(r.det.productos), gastos: r.det.gastos, vendedor: r.det.vendedores, perdidas: r.det.perdidas }[k] || []).length > 0
 
-export default function DetalleRenglon({ cual, r, antes }) {
+export default function DetalleRenglon({ cual, r, antes, mes, mesAntes }) {
   const det = r.det
   return (
     <section className="bg-white rounded-2xl p-3.5 min-w-0" aria-label={TITULOS[cual]}>
       <h4 className="text-[15px] font-extrabold pb-2">{TITULOS[cual]}</h4>
-      {cual === 'gastos' && <Gastos det={det} antes={antes?.det} />}
-      {cual === 'productos' && <Productos det={det} antes={antes?.det} r={r} />}
+      {cual === 'gastos' && <Gastos det={det} antes={antes?.det} mes={mes} mesAntes={mesAntes} />}
+      {cual === 'productos' && <Productos det={det} antes={antes?.det} r={r} mesAntes={mesAntes} />}
       {cual === 'dias' && <Dias det={det} r={r} />}
       {cual === 'vendedor' && <Vendedor det={det} />}
       {cual === 'perdidas' && <Perdidas det={det} />}
