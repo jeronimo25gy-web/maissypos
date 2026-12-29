@@ -1,10 +1,11 @@
 'use client'
 import { useAtras } from '@/lib/atras'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { useDestino } from '@/lib/destino'
 import { inicioDelRol } from '@/lib/navegacion'
 import { supabase } from '@/lib/supabase'
+import { enviarSeguro } from '@/lib/enviar-seguro'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { generarYCompartirPDF } from '@/lib/compartir'
@@ -96,6 +97,7 @@ export default function Compras() {
   const [cuentaCompraId, setCuentaCompraId] = useState('')
   const [compraEditId, setCompraEditId] = useState(null)
   const [estadoPrevioCompra, setEstadoPrevioCompra] = useState(null)
+  const idNueva = useRef(null) // id de la compra nueva en pantalla; se conserva si hay que repetir el envío
   // Orden abierta al recibir: qué productos ya se revisaron y llegaron. Se guarda
   // en el equipo, por orden, mientras se confirma la compra.
   const [llego, setLlego] = useState({})
@@ -212,49 +214,6 @@ export default function Compras() {
     const costo = parseFloat(preciosCompra[n.sku]) || Number(p?.costo_compra) || 0
     return Math.round(costo * Number(n.cantidad || 0))
   }
-  // Se aplica después de registrar la compra, para que un descuento caiga
-  // sobre la cuenta por pagar que ya incluye esta compra.
-  const aplicarRepuestos = async () => {
-    const empresaId = getEmpresaId()
-    const fallos = []
-    for (const n of porReponer.filter(x => repuestos[x.id])) {
-      const accion = repuestos[n.id]
-      const nombre = productos.find(x => x.sku === n.sku)?.nombre || n.sku
-      if (accion === 'repuesto') {
-        // Repuesto: queda resuelto como mano a mano y sale de Cambios por revisar.
-        const { error } = await supabase.from('novedades').update({ repuesto_at: new Date().toISOString(), repuesto_por: usuario?.nombre || null, tipo: 'mano_a_mano', revisado: true })
-          .eq('id', n.id).eq('empresa_id', empresaId).is('repuesto_at', null)
-        if (error) { fallos.push(`${nombre}: ${error.message}`); continue }
-        const { error: errMov } = await supabase.from('inventario_mov').insert({ empresa_id: empresaId, sku: n.sku, cantidad: n.cantidad, fecha: obtenerFechaActual(), tipo_movimiento: 'entrada', referencia: 'Cambio - repuesto por proveedor' })
-        if (errMov) fallos.push(`${nombre}: quedó repuesto, pero no entró al inventario`)
-        continue
-      }
-      const valor = valorCambio(n)
-      const { error } = await supabase.from('novedades')
-        .update({ tipo: accion === 'descuento' ? 'descuenta_proveedor' : 'perdida_negocio', pendiente_reponer: false, valor, revisado: true, ...(accion === 'perdida' ? { proveedor_id: null } : {}) })
-        .eq('id', n.id).eq('empresa_id', empresaId).is('repuesto_at', null)
-      if (error) { fallos.push(`${nombre}: ${error.message}`); continue }
-      if (accion === 'descuento') {
-        const { data: factura } = await supabase.from('facturas_proveedores').select('id, total_pendiente')
-          .eq('proveedor_id', proveedorSel.id).eq('empresa_id', empresaId).eq('estado', 'pendiente').maybeSingle()
-        const saldo = Number(factura?.total_pendiente || 0)
-        if (factura) {
-          // Si el descuento es mayor que lo que se le debe, lo demás queda a favor.
-          const { error: errF } = await supabase.from('facturas_proveedores').update({ total_pendiente: saldo - valor, updated_at: new Date().toISOString() }).eq('id', factura.id)
-          if (errF) fallos.push(`${nombre}: no se pudo descontar del saldo`)
-        }
-      } else {
-        const { error: errG } = await supabase.from('gastos_admin').insert({
-          empresa_id: empresaId, fecha: obtenerFechaActual(), categoria: 'Pérdida por calidad',
-          descripcion: `${nombre} (${n.sku}) x${n.cantidad} - ${proveedorSel.nombre} no repuso${n.motivo ? ' - ' + n.motivo : ''}`,
-          valor, registrado_por: usuario?.nombre || null,
-        })
-        if (errG) fallos.push(`${nombre}: quedó como pérdida, pero no se registró el gasto`)
-      }
-    }
-    if (fallos.length) alert('Cambios por reponer con novedad:\n' + fallos.join('\n'))
-  }
-
   // Proveedores cuya compra de hoy ya se recibió (confirmada o pagada).
   const [llegaronHoy, setLlegaronHoy] = useState([]) // [{ proveedorId, nombre, total }]
   const cargarBorradores = async () => {
@@ -547,6 +506,7 @@ export default function Compras() {
     cargarUltimosPrecios(prov.id, null)
     cargarPorReponer(prov.id)
     setGuardado(false)
+    idNueva.current = null
     setCompraEditId(null)
     setEstadoPrevioCompra(null)
     setEstadoPago('cuenta_por_pagar')
@@ -622,145 +582,73 @@ export default function Compras() {
     }, 0)
   }
 
+  // Toda la compra (detalle, inventario, deuda o caja, costos y cambios
+  // repuestos) va en un solo envío: entra completa o no entra nada. El id lo
+  // pone la pantalla para que repetir el envío no la duplique.
   const guardarCompra = async (estadoFinal, { silencio } = {}) => {
     const conCantidad = productos.filter(p => parseFloat(cantidades[p.sku] || 0) > 0)
-    const hayRepuestos = porReponer.some(n => repuestos[n.id])
-    if (estadoFinal !== 'borrador' && conCantidad.length === 0 && porReponer.some(n => repuestos[n.id] === 'descuento')) { alert('El descuento se aplica sobre una compra: ingresa al menos una cantidad o deja ese cambio pendiente'); return }
-    if (conCantidad.length === 0 && !(hayRepuestos && estadoFinal !== 'borrador')) { alert('Ingresa al menos una cantidad'); return }
-    // Solo trajo lo que debía reponer: entra al inventario sin compra.
-    if (conCantidad.length === 0) {
-      setGuardando(true)
-      await aplicarRepuestos()
-      setGuardando(false)
-      setGuardado(true)
-      return
-    }
-    if (estadoFinal !== 'borrador' && estadoPago === 'pagado_momento' && !cuentaCompraId) {
-      alert('Selecciona de que cuenta sale el pago'); return
+    const cambiosProv = estadoFinal === 'borrador' ? [] : porReponer.filter(n => repuestos[n.id])
+      .map(n => ({ id: n.id, accion: repuestos[n.id], valor: valorCambio(n), nombre: productos.find(x => x.sku === n.sku)?.nombre || n.sku }))
+    if (conCantidad.length === 0 && cambiosProv.some(c => c.accion === 'descuento')) { alert('El descuento se aplica sobre una compra: ingresa al menos una cantidad o deja ese cambio pendiente'); return false }
+    if (conCantidad.length === 0 && cambiosProv.length === 0) { alert('Ingresa al menos una cantidad'); return false }
+    if (conCantidad.length > 0 && estadoFinal !== 'borrador' && estadoPago === 'pagado_momento' && !cuentaCompraId) {
+      alert('Selecciona de que cuenta sale el pago'); return false
     }
     setGuardando(true)
     const empresaId = getEmpresaId()
-    const fecha = obtenerFechaActual()
-    const total = totalCompra()
-    const estadoPagoGuardar = estadoFinal === 'borrador' ? (estadoPago || null) : estadoPago
-    const cuentaPagoGuardar = estadoPago === 'pagado_momento' ? (cuentaCompraId || null) : null
+    const compraId = compraEditId || (idNueva.current = idNueva.current || crypto.randomUUID())
 
-    let compraId = compraEditId
-    if (!compraId) {
-      const { data: encab, error: errEncab } = await supabase.from('compras_encab').insert({
-        empresa_id: empresaId, proveedor_id: proveedorSel.id, fecha,
-        estado: estadoFinal, estado_pago: estadoPagoGuardar, cuenta_pago_id: cuentaPagoGuardar, total,
-      }).select().single()
-      if (errEncab) { alert('Error: ' + errEncab.message); setGuardando(false); return }
-      compraId = encab.id
-    } else {
-      const { error: errEncab } = await supabase.from('compras_encab').update({
-        proveedor_id: proveedorSel.id, fecha, estado: estadoFinal, estado_pago: estadoPagoGuardar,
-        cuenta_pago_id: cuentaPagoGuardar, total, updated_at: new Date().toISOString(),
-      }).eq('id', compraId)
-      if (errEncab) { alert('Error: ' + errEncab.message); setGuardando(false); return }
+    // Costo de referencia: en empresas con modelo 'produccion' queda en costo
+    // promedio ponderado con lo que había antes de esta compra; en las demás,
+    // el precio de esta factura reemplaza el anterior.
+    const cambiosDeCosto = estadoFinal === 'borrador' ? [] : conCantidad.filter(p => precioDe(p) !== (p.costo_compra || 0))
+    const stockPrevio = modeloProduccion && cambiosDeCosto.length ? await calcularStockPorSku() : {}
+    const costos = cambiosDeCosto.map(p => {
+      if (!modeloProduccion) return { sku: p.sku, costo: precioDe(p) }
+      const habia = Math.max(0, stockPrevio[p.sku]?.stockActual || 0), entra = parseFloat(cantidades[p.sku])
+      return { sku: p.sku, costo: (habia * (p.costo_compra || 0) + entra * precioDe(p)) / (habia + entra) }
+    })
+
+    const { data, error, corte, repetido } = await enviarSeguro(() => supabase.rpc('registrar_compra', {
+      p_compra_id: compraId, p_empresa_id: empresaId, p_proveedor_id: proveedorSel.id, p_fecha: obtenerFechaActual(),
+      p_estado: estadoFinal, p_estado_pago: estadoPago || null,
+      p_cuenta_pago_id: estadoPago === 'pagado_momento' ? (cuentaCompraId || null) : null,
+      p_items: conCantidad.map(p => ({ sku: p.sku, cantidad: parseFloat(cantidades[p.sku]), precio: precioDe(p) })),
+      p_costos: costos, p_cambios: cambiosProv, p_usuario: usuario?.nombre || null,
+    }))
+    if (error) {
+      setGuardando(false)
+      alert(corte
+        ? `Sin conexión: no hay respuesta de que ${estadoFinal === 'borrador' ? 'la orden se haya guardado' : 'la compra se haya registrado'}. No cierre esta pantalla y tóquelo de nuevo cuando vuelva la señal. Si ya había entrado, no se duplica.`
+        : `No se guardó nada: ${error.message}`)
+      return false
+    }
+    if (data?.estado === 'ya_estaba' && !(repetido && data.iguales)) {
+      alert(data.iguales && estadoFinal !== 'borrador'
+        ? `Esta compra ya estaba registrada por ${pesosTxt(data.total)}. No se duplicó.`
+        : `Esta compra ya se había recibido por ${pesosTxt(data.total)} y lo que hay en pantalla no se guardó. Si algo cambió, Gerencia lo ajusta en Historial, Corregir.`)
+      setGuardando(false)
+      cambiarProveedor()
+      cargarBorradores()
+      return false
     }
 
-    const { data: detalleExistente } = await supabase.from('compras').select('id, sku').eq('compra_id', compraId)
-    const detallePorSku = {}
-    ;(detalleExistente || []).forEach(d => { detallePorSku[d.sku] = d })
-
-    // Todos los productos se graban a la vez, no uno tras otro.
-    const resultados = await Promise.all(conCantidad.map(async p => {
-      const cantidad = parseFloat(cantidades[p.sku])
-      const precio = precioDe(p)
-      const payload = {
-        empresa_id: empresaId, fecha, proveedor_id: proveedorSel.id, compra_id: compraId,
-        sku: p.sku, cantidad, precio_unitario: precio, total: cantidad * precio,
-        tipo_soporte: 'registro_manual', estado: estadoFinal,
-      }
-      const previo = detallePorSku[p.sku]
-      const { error: errDetalle } = previo
-        ? await supabase.from('compras').update(payload).eq('id', previo.id)
-        : await supabase.from('compras').insert(payload)
-      return errDetalle ? `${p.nombre}: ${errDetalle.message}` : null
-    }))
-    // Lo que estaba en la orden y al recibir quedó en 0 (no llegó) también se
-    // pone en 0: antes la línea se quedaba con la cantidad pedida y Corregir
-    // la volvía a restar.
-    const enCero = (detalleExistente || []).filter(d => !conCantidad.some(p => p.sku === d.sku))
-    const resultadosCero = await Promise.all(enCero.map(async d => {
-      const { error } = await supabase.from('compras').update({ cantidad: 0, total: 0, estado: estadoFinal }).eq('id', d.id)
-      return error ? `${d.sku}: ${error.message}` : null
-    }))
-    const erroresDetalle = [...resultados, ...resultadosCero].filter(Boolean)
-    if (erroresDetalle.length > 0) {
-      alert('No se pudieron guardar algunos productos:\n' + erroresDetalle.join('\n'))
-    }
-
-    const yaTeniaEfectos = estadoPrevioCompra === 'confirmada' || estadoPrevioCompra === 'pagada'
-    const entraAConfirmadaOPagada = (estadoFinal === 'confirmada' || estadoFinal === 'pagada') && !yaTeniaEfectos
-
-    if (entraAConfirmadaOPagada) {
-      // Stock ANTES de que esta compra le sume su entrada -- lo necesita el
-      // costo promedio ponderado de abajo (si se calcula despues del RPC, el
-      // stock ya incluiria esta misma compra y el promedio saldria mal). Solo
-      // hace falta pedirlo si la empresa usa CPP (ver mas abajo).
-      const stockPorSkuPrevio = modeloProduccion ? await calcularStockPorSku() : null
-
-      const { error: errEfectos } = await supabase.rpc('aplicar_efectos_compra', {
-        p_compra_id: compraId,
-        p_proveedor_id: proveedorSel.id,
-        p_proveedor_nombre: proveedorSel.nombre,
-        p_estado_final: estadoFinal,
-        p_total: total,
-        p_fecha: fecha,
-        p_items: conCantidad.map(p => ({ sku: p.sku, cantidad: parseFloat(cantidades[p.sku]) })),
-        p_cuenta_pago_id: estadoFinal === 'pagada' ? cuentaCompraId : null,
+    if (data?.estado === 'guardada' && alertarCambioPrecio && cambiosDeCosto.length > 0) {
+      // Alguien distinto a Gerencia puede cambiar el costo desde una compra:
+      // si la empresa activó la alerta, se avisa para confirmar la factura.
+      const detalleTexto = cambiosDeCosto
+        .map(p => `${p.nombre}: de $${(p.costo_compra || 0).toLocaleString('es-CO')} a $${precioDe(p).toLocaleString('es-CO')}`)
+        .join('; ')
+      await crearAlertaAdmin({
+        empresaId,
+        tipo: 'cambio_precio_compra',
+        mensaje: `${usuario.nombre} registro un precio distinto al del producto en una compra a ${proveedorSel.nombre}: ${detalleTexto}`,
+        referenciaTipo: 'compra_encab',
+        referenciaId: compraId,
       })
-      if (errEfectos) alert('La compra se guardo, pero no se pudo aplicar el efecto en inventario, saldo de proveedor o caja: ' + errEfectos.message)
-      // Proveedor que es otra empresa del grupo: alla queda la venta a credito.
-      if (proveedorSel.empresa_grupo_id) {
-        const { error: errInterna } = await supabase.rpc('sincronizar_venta_interna', { p_compra_id: compraId })
-        if (errInterna) alert('La compra quedó, pero no se pudo registrar la venta en la otra empresa: ' + errInterna.message)
-      }
-
-      // El costo de referencia del producto: en empresas con modelo
-      // 'produccion' (hoy Arepas Maissy) queda en costo promedio ponderado
-      // (CPP) -- si todavia queda stock de la compra anterior a otro precio,
-      // se mezcla proporcional a la cantidad de cada uno en vez de botar ese
-      // costo. El resto de empresas (Distri Maissy) sigue exactamente igual
-      // que siempre: el precio de esta factura pisa el costo anterior.
-      const cambiosDeCosto = conCantidad.filter(p => precioDe(p) !== (p.costo_compra || 0))
-      for (const p of cambiosDeCosto) {
-        let costoNuevo = precioDe(p)
-        if (modeloProduccion) {
-          const stockPrevio = Math.max(0, stockPorSkuPrevio[p.sku]?.stockActual || 0)
-          const cantidadComprada = parseFloat(cantidades[p.sku])
-          const costoPrevio = p.costo_compra || 0
-          costoNuevo = (stockPrevio + cantidadComprada) > 0
-            ? (stockPrevio * costoPrevio + cantidadComprada * precioDe(p)) / (stockPrevio + cantidadComprada)
-            : precioDe(p)
-        }
-        await supabase.from('productos').update({ costo_compra: costoNuevo }).eq('id', p.id).eq('empresa_id', empresaId)
-      }
-
-      // Precio editable en Compras = alguien distinto al admin puede cambiar
-      // el costo de un producto sin pasar por Maestros. Si la empresa activo
-      // la alerta, avisar por Ejecutivo + WhatsApp para que se pida la
-      // factura real y se confirme el cambio.
-      if (alertarCambioPrecio && cambiosDeCosto.length > 0) {
-        const detalleTexto = cambiosDeCosto
-          .map(p => `${p.nombre}: de $${(p.costo_compra || 0).toLocaleString('es-CO')} a $${precioDe(p).toLocaleString('es-CO')}`)
-          .join('; ')
-        await crearAlertaAdmin({
-          empresaId,
-          tipo: 'cambio_precio_compra',
-          mensaje: `${usuario.nombre} registro un precio distinto al del producto en una compra a ${proveedorSel.nombre}: ${detalleTexto}`,
-          referenciaTipo: 'compra_encab',
-          referenciaId: compraId,
-        })
-      }
     }
-
-    if (estadoFinal !== 'borrador' && hayRepuestos) await aplicarRepuestos()
     setGuardando(false)
-    if (estadoFinal !== 'borrador') {
+    if (estadoFinal !== 'borrador' && conCantidad.length > 0) {
       const { data: otras } = await supabase.from('compras_encab').select('id, total, created_at').eq('proveedor_id', proveedorSel.id).eq('estado', 'borrador').eq('empresa_id', empresaId).neq('id', compraId)
       if (otras?.length && confirm(`Quedó ${otras.length === 1 ? 'otra orden abierta' : `${otras.length} órdenes abiertas`} a ${proveedorSel.nombre}: ${otras.map(o => `del ${diaTxt(o.created_at)} por ${pesosTxt(o.total)}`).join(', ')}.\n\n¿Cancelarla${otras.length === 1 ? '' : 's'}? Si también va a llegar, deje Cancelar y recíbala cuando llegue.`)) {
         const { error: eCan } = await supabase.from('compras_encab').update({ estado: 'cancelada', updated_at: new Date().toISOString() }).in('id', otras.map(o => o.id)).eq('estado', 'borrador').eq('empresa_id', empresaId)
@@ -773,8 +661,10 @@ export default function Compras() {
       setEstadoPrevioCompra('borrador')
       if (!silencio) alert('Orden guardada')
     } else {
+      idNueva.current = null
       setGuardado(true)
     }
+    return true
   }
 
   const cargarHistorial = async () => {
@@ -957,8 +847,7 @@ export default function Compras() {
     const items = productos.map(p => ({ ...p, cantidad: parseFloat(cantidades[p.sku]) || 0 }))
     if (!items.some(i => i.cantidad > 0)) { alert('Escribe las cantidades de la orden'); return }
     await copiarPedido(proveedorSel, items)
-    await guardarCompra('borrador', { silencio: true })
-    cambiarProveedor()
+    if (await guardarCompra('borrador', { silencio: true })) cambiarProveedor()
   }
 
   if (guardado) return (

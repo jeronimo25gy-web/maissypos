@@ -2,6 +2,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { enviarSeguro } from '@/lib/enviar-seguro'
 
 // Corregir una compra ya confirmada (solo Gerencia): cantidades y cambiar una
 // referencia por otra. La diferencia entra o sale del inventario como ajuste;
@@ -48,48 +49,13 @@ export default function CorregirCompra({ compra, usuario, onCerrar, onListo }) {
     if (!motivo.trim()) { setError('Escriba el motivo de la corrección.'); return }
     if (cambios.some(c => !(c.despues >= 0))) { setError('Revise las cantidades.'); return }
     setGuardando(true); setError('')
-    const empresaId = getEmpresaId()
-    const prov = compra.proveedores?.nombre || 'proveedor'
-    try {
-      for (const c of cambios) {
-        const l = linea(c.sku), p = precio(c.sku)
-        const r = l
-          ? await supabase.from('compras').update({ cantidad: c.despues, total: c.despues * p }).eq('id', l.id)
-          : await supabase.from('compras').insert({ empresa_id: empresaId, fecha: compra.fecha, proveedor_id: compra.proveedor_id, compra_id: compra.id, sku: c.sku, cantidad: c.despues, precio_unitario: p, total: c.despues * p, tipo_soporte: 'registro_manual', estado: compra.estado })
-        if (r.error) throw r.error
-        const dif = c.despues - c.antes
-        const { error: e } = await supabase.from('inventario_mov').insert({ empresa_id: empresaId, sku: c.sku, cantidad: Math.abs(dif), fecha: compra.fecha, tipo_movimiento: dif > 0 ? 'entrada' : 'salida', referencia: `Corrección compra a ${prov}` })
-        if (e) throw e
-      }
-      const { error: e1 } = await supabase.from('compras_encab').update({ total: Number(compra.total || 0) + diferencia, updated_at: new Date().toISOString() }).eq('id', compra.id)
-      if (e1) throw e1
-      if (Math.abs(diferencia) >= 1) {
-        if (pagada && compra.cuenta_pago_id) {
-          const { error: e2 } = await supabase.from('movimientos_tesoreria').insert({ empresa_id: empresaId, cuenta_id: compra.cuenta_pago_id, fecha: compra.fecha, tipo: diferencia > 0 ? 'salida' : 'entrada', monto: Math.abs(diferencia), concepto: `Corrección compra a ${prov}`, referencia_tipo: 'compra', referencia_id: compra.id })
-          if (e2) throw e2
-        } else if (!pagada) {
-          const { data: fac } = await supabase.from('facturas_proveedores').select('id, total_pendiente').eq('empresa_id', empresaId).eq('proveedor_id', compra.proveedor_id).eq('estado', 'pendiente').limit(1)
-          if (fac?.[0]) {
-            const { error: e3 } = await supabase.from('facturas_proveedores').update({ total_pendiente: Number(fac[0].total_pendiente) + diferencia, updated_at: new Date().toISOString() }).eq('id', fac[0].id)
-            if (e3) throw e3
-          } else if (diferencia > 0) {
-            const { error: e3 } = await supabase.from('facturas_proveedores').insert({ empresa_id: empresaId, proveedor_id: compra.proveedor_id, total_pendiente: diferencia, estado: 'pendiente' })
-            if (e3) throw e3
-          }
-        }
-      }
-      const { error: e4 } = await supabase.from('correcciones').insert({
-        empresa_id: empresaId, tipo: 'compra', referencia_id: compra.id, motivo: motivo.trim(), usuario: usuario.nombre,
-        antes: cambios.map(c => ({ sku: c.sku, nombre: nombre(c.sku), cantidad: c.antes })), despues: cambios.map(c => ({ sku: c.sku, nombre: nombre(c.sku), cantidad: c.despues })),
-      })
-      if (e4) throw e4
-      // Si el proveedor es otra empresa del grupo, su venta queda igual a la compra.
-      const { error: e5 } = await supabase.rpc('sincronizar_venta_interna', { p_compra_id: compra.id })
-      if (e5) throw e5
-      onListo()
-    } catch (e) {
-      setError('No se pudo guardar: ' + (e.message || e))
-    }
+    // Se manda la cantidad final de cada producto en un solo envío: queda todo
+    // o nada, y repetirlo no duplica la diferencia.
+    const { error: e, corte } = await enviarSeguro(() => supabase.rpc('corregir_compra', {
+      p_compra_id: compra.id, p_cantidades: cambios.map(c => ({ sku: c.sku, cantidad: c.despues })), p_motivo: motivo.trim(), p_usuario: usuario?.nombre || null,
+    }))
+    if (!e) onListo()
+    else setError(corte ? 'Sin conexión. Toque Guardar de nuevo cuando vuelva la señal; si ya había entrado, no se duplica.' : 'No se guardó nada: ' + e.message)
     setGuardando(false)
   }
 
