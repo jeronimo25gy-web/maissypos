@@ -2,7 +2,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { PageHeader } from '@/components/ui'
@@ -10,7 +9,7 @@ import { cargarRegistro, correrValidaciones, cargarRevisiones, revisar, respaldo
 
 // Auditoría: lo que Gerencia tiene por revisar (cambios de todos los módulos
 // con quién y por qué, y hallazgos de los controles), el historial de lo ya
-// revisado, las alertas por WhatsApp y el diseño del módulo. Solo Gerencia.
+// revisado y el diseño del módulo. Solo Gerencia.
 const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)', rojoF: 'var(--rojo-suave)', ambar: '#8A5A00', ambarF: '#FFF4CC', verde: '#2E5E3A', verdeF: '#E6F0E8' }
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
 const pesos = (n) => (n < 0 ? '−' : '') + '$' + Math.abs(Math.round(n || 0)).toLocaleString('es-CO')
@@ -24,22 +23,7 @@ const chip = (activo, onClick, contenido, key) => (
     style={activo ? { background: '#fff', color: C.tinta, boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { background: '#fff', color: C.gris }}>{contenido}</button>
 )
 const DIAS = 90
-const PESTANAS = [['revisar', 'Por revisar'], ['historial', 'Historial'], ['alertas', 'Alertas por WhatsApp'], ['arquitectura', 'Diseño del módulo']]
-
-// Alertas que hoy genera el sistema (alertas_admin) más las de los controles.
-const TIPOS_ALERTA = [
-  ['correccion', 'Corrección de despacho, compra o cambio', 'inmediato'],
-  ['reapertura', 'Liquidación reabierta', 'inmediato'],
-  ['descuadre_caja', 'Liquidación con diferencia', 'inmediato'],
-  ['venta_anulada', 'Venta anulada', 'inmediato'],
-  ['validacion', 'Hallazgo de un control', 'inmediato'],
-  ['cambio_precio_compra', 'Cambio de precio de compra', 'resumen'],
-  ['descuadre_conteo', 'Diferencia en conteo de inventario', 'resumen'],
-  ['transferencia_pendiente', 'Transferencia por verificar', 'resumen'],
-  ['liquidacion_por_aprobar', 'Liquidación por aprobar', 'sistema'],
-  ['vehiculo_novedad', 'Novedad de vehículo', 'resumen'],
-]
-const MODOS = [['inmediato', 'Inmediato'], ['resumen', 'Resumen diario'], ['sistema', 'Solo en el sistema']]
+const PESTANAS = [['revisar', 'Por revisar'], ['historial', 'Historial'], ['arquitectura', 'Diseño del módulo']]
 
 // Un cambio está revisado si su última revisión lo dice, o si la reapertura
 // ya se revisó en Liquidación.
@@ -97,7 +81,6 @@ export default function Auditoria() {
         {error && <div className="rounded-2xl px-4 py-3 text-sm font-bold" style={{ background: C.rojoF, color: C.rojo }}>No se pudo cargar: {error}</div>}
         {pestana === 'revisar' && <PorRevisar registro={registro} valid={valid} rev={rev} marcar={marcar} />}
         {pestana === 'historial' && <Historial registro={registro} rev={rev} marcar={marcar} />}
-        {pestana === 'alertas' && <Alertas registro={registro} valid={valid} hoy={hoy} />}
         {pestana === 'arquitectura' && <Arquitectura />}
       </div>
     </div>
@@ -337,111 +320,6 @@ function Historial({ registro, rev, marcar }) {
   )
 }
 
-// ── Alertas por WhatsApp ────────────────────────────────────────────────
-function Alertas({ registro, valid, hoy }) {
-  const [estado, setEstado] = useState(null)
-  const [modos, setModos] = useState(Object.fromEntries(TIPOS_ALERTA.map(([k, , m]) => [k, m])))
-  const [hora, setHora] = useState('19:00')
-  const [volumen, setVolumen] = useState({})
-
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => fetch('/api/whatsapp-estado', { headers: { Authorization: `Bearer ${session?.access_token || ''}` } }))
-      .then(r => r.json()).then(setEstado).catch(e => setEstado({ error: e.message }))
-    supabase.from('alertas_admin').select('tipo').eq('empresa_id', getEmpresaId()).gte('created_at', restar(hoy, 30) + 'T00:00:00').limit(1000)
-      .then(({ data }) => setVolumen((data || []).reduce((m, a) => { m[a.tipo] = (m[a.tipo] || 0) + 1; return m }, {})))
-  }, [hoy])
-
-  const ejemplo = useMemo(() => (registro || []).find(e => e.modulo === 'despacho') || (registro || [])[0], [registro])
-  const inmediatosMes = TIPOS_ALERTA.filter(([k]) => modos[k] === 'inmediato').reduce((s, [k]) => s + (volumen[k] || 0), 0)
-    + (registro || []).filter(e => ['despacho', 'compras', 'cambios'].includes(e.modulo) && modos.correccion === 'inmediato').length
-
-  const fila = (et, ok, texto) => (
-    <div className="py-2.5 flex flex-wrap gap-x-3 gap-y-1 items-center justify-between text-[13.5px]" style={{ borderTop: `1px solid ${C.linea}` }}>
-      <span className="font-bold">{et}</span>
-      <span className="flex items-center gap-2 text-right">{texto}{pill(ok === null ? 'Sin dato' : ok ? 'Listo' : 'Pendiente', ok ? C.verde : ok === null ? C.gris : C.rojo, ok ? C.verdeF : ok === null ? C.suave : C.rojoF)}</span>
-    </div>
-  )
-  const plantilla = estado?.plantillas?.find(p => p.nombre === 'alerta_maissy_v2')
-  const cuentaOk = estado ? estado.cuentas?.length > 0 : null
-  const numeroOk = estado ? !!estado.numero : null
-  const pasos = []
-  if (estado && !estado.error) {
-    if (!cuentaOk) pasos.push('En Meta Business Suite › Configuración del negocio › Usuarios del sistema, abrir el usuario del token, pulsar "Asignar activos", elegir la cuenta de WhatsApp de MaissyPOS con control total y generar un token nuevo con los permisos whatsapp_business_messaging y whatsapp_business_management.')
-    if (!numeroOk) pasos.push('Confirmar que el identificador del número (WHATSAPP_PHONE_NUMBER_ID) corresponde al número registrado en esa cuenta, no al de la cuenta ni al de la aplicación.')
-    if (!plantilla || plantilla.estado !== 'APPROVED') pasos.push('Verificar que la plantilla de alerta esté aprobada en la categoría Utilidad.')
-    if (!estado.destinos?.length) pasos.push('Registrar los números de Gerencia que recibirán las alertas.')
-    if (!cuentaOk) pasos.push('Si el negocio aún no está verificado en Meta, enviar los documentos de la empresa: sube el límite diario de mensajes y muestra el nombre verificado.')
-  }
-
-  return (
-    <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px] items-start">
-      <div className="flex flex-col gap-3 min-w-0">
-        <section className="bg-white rounded-[18px] p-3.5">
-          <h3 className="font-extrabold text-[17px] mb-1" style={titulo}>Conexión con Meta</h3>
-          {!estado && <p className="text-sm py-4" style={{ color: C.gris }}>Consultando a Meta…</p>}
-          {estado?.error && <p className="text-sm py-2" style={{ color: C.rojo }}>{estado.error}</p>}
-          {estado && !estado.error && <>
-            {fila('Token de acceso', estado.token?.valido ?? null, estado.token ? `${estado.token.tipo === 'SYSTEM_USER' ? 'Usuario del sistema' : estado.token.tipo || ''} · ${estado.token.vence ? 'vence ' + cuando(estado.token.vence) : 'permanente'}` : 'No configurado')}
-            {fila('Cuenta de WhatsApp asignada', cuentaOk, cuentaOk ? estado.cuentas.map(c => c.nombre).join(', ') : 'El usuario del sistema no tiene cuentas asignadas')}
-            {fila('Número de envío', numeroOk, numeroOk ? `${estado.numero.verified_name} · ${estado.numero.display_phone_number}` : 'Meta no reconoce el número configurado')}
-            {fila('Plantilla de alerta', plantilla ? plantilla.estado === 'APPROVED' : null, plantilla ? `${plantilla.nombre} · ${plantilla.estado === 'APPROVED' ? 'aprobada' : plantilla.estado.toLowerCase()}` : 'No se puede consultar sin la cuenta asignada')}
-            {fila('Destinatarios', estado.destinos?.length > 0, estado.destinos?.length ? estado.destinos.join(', ') : 'Ninguno')}
-          </>}
-        </section>
-
-        {pasos.length > 0 && (
-          <section className="bg-white rounded-[18px] p-3.5">
-            <h3 className="font-extrabold text-[17px] mb-2" style={titulo}>Pasos pendientes en Meta</h3>
-            <ol className="flex flex-col gap-2 text-[13.5px]">
-              {pasos.map((p, i) => <li key={i} className="flex gap-3"><b className="w-6 h-6 rounded-full shrink-0 grid place-items-center text-[12px] text-white" style={{ background: C.tinta }}>{i + 1}</b><span className="leading-snug">{p}</span></li>)}
-            </ol>
-          </section>
-        )}
-
-        <section className="bg-white rounded-[18px] p-3.5">
-          <div className="flex flex-wrap justify-between gap-2 items-baseline">
-            <h3 className="font-extrabold text-[17px]" style={titulo}>Qué se envía y cuándo</h3>
-            <span className="text-[12.5px]" style={{ color: C.gris }}>Últimos 30 días: {plural(inmediatosMes, 'aviso inmediato', 'avisos inmediatos')} con esta configuración</span>
-          </div>
-          {TIPOS_ALERTA.map(([k, nombre]) => (
-            <div key={k} className="py-2.5 flex flex-wrap gap-2 items-center justify-between" style={{ borderTop: `1px solid ${C.linea}` }}>
-              <span className="text-[13.5px] min-w-0"><b>{nombre}</b>{volumen[k] ? <span style={{ color: C.gris }}> · {volumen[k]} en 30 días</span> : null}</span>
-              <div className="flex gap-1 rounded-full p-0.5" style={{ background: C.suave }}>
-                {MODOS.map(([m, t]) => (
-                  <button key={m} type="button" aria-pressed={modos[k] === m} onClick={() => setModos({ ...modos, [k]: m })} className="px-2.5 min-h-[32px] rounded-full text-[12.5px] font-bold whitespace-nowrap"
-                    style={modos[k] === m ? { background: '#fff', color: C.tinta, boxShadow: `inset 0 0 0 2px ${C.tinta}` } : { color: C.gris }}>{t}</button>
-                ))}
-              </div>
-            </div>
-          ))}
-          <div className="pt-2.5 flex flex-wrap gap-3 items-center text-[13.5px]" style={{ borderTop: `1px solid ${C.linea}` }}>
-            <b>Hora del resumen diario</b>
-            <select value={hora} onChange={e => setHora(e.target.value)} className="min-h-[38px] rounded-xl px-3 bg-white border-[1.5px]" style={{ borderColor: C.linea }}>
-              {['07:00', '12:00', '18:00', '19:00', '21:00'].map(h => <option key={h} value={h}>{h}</option>)}
-            </select>
-          </div>
-        </section>
-      </div>
-
-      <aside className="bg-white rounded-[18px] p-3.5 flex flex-col gap-2 lg:sticky lg:top-4">
-        <h3 className="font-extrabold text-[17px]" style={titulo}>Así llega el mensaje</h3>
-        <div className="rounded-2xl p-3 text-[13.5px] leading-snug flex flex-col gap-1.5" style={{ border: `1.5px solid ${C.linea}` }}>
-          <b>MaissyPOS · Alerta</b>
-          {ejemplo ? <>
-            <span><b>{ejemplo.accion}</b>{ejemplo.contexto ? ` · ${ejemplo.contexto}` : ''}</span>
-            {ejemplo.cambios?.map((c, j) => <span key={j}>{c.que}: {c.antes} → {c.despues}</span>)}
-            <span>Responsable: {ejemplo.persona || 'sin registrar'}</span>
-            <span>Motivo: {ejemplo.motivo || 'sin motivo'}</span>
-            {ejemplo.valor != null && <span>Efecto: {pesos(ejemplo.valor)}</span>}
-          </> : <span style={{ color: C.gris }}>Sin cambios recientes para el ejemplo.</span>}
-          <span className="text-[12px] pt-1" style={{ color: C.gris }}>Ver en MaissyPOS: maissypos.com/auditoria</span>
-        </div>
-        <p className="text-[12.5px]" style={{ color: C.gris }}>{valid ? `Resumen diario de hoy: ${plural(VALIDACIONES.filter(v => valid[v.id]?.hallazgos?.length).length, 'validación', 'validaciones')} con hallazgos.` : ''}</p>
-      </aside>
-    </div>
-  )
-}
-
 // ── Arquitectura ────────────────────────────────────────────────────────
 function Arquitectura() {
   const caja = (n, t, items, oscuro) => (
@@ -461,7 +339,7 @@ function Arquitectura() {
         {flecha}
         {caja('3 · Validaciones', 'Controles entre módulos', ['Programadas en la base (cada 15 minutos, cada hora o diarias)', 'Despacho contra liquidación, caja, inventario, cartera, nómina', 'Cada hallazgo queda abierto hasta que Gerencia lo marque revisado o resuelto'])}
         {flecha}
-        {caja('4 · Alertas', 'WhatsApp en tiempo real', ['La base envía el aviso apenas ocurre, sin depender de que alguien abra el sistema', 'Directo a la API de WhatsApp de Meta, en segundos', 'Reintentos y estado de entrega (enviado, entregado, leído)', 'Lo que no es urgente va en un resumen diario'])}
+        {caja('4 · Alertas', 'Avisos en el celular', ['La base envía el aviso apenas ocurre, sin depender de que alguien abra el sistema', 'Solo a Gerencia y a quien ve esa empresa', 'Al tocarlo se abre la pantalla que corresponde', 'Las transferencias sin verificar van en un solo aviso cada mañana'])}
       </div>
 
       <section className="bg-white rounded-[18px] p-3.5">
@@ -473,7 +351,7 @@ function Arquitectura() {
             'Las correcciones de dinero o inventario se hacen por funciones de la base que hacen todo en un solo paso: si una parte falla, no se guarda ninguna.',
             'La bitácora no se puede editar ni borrar, ni siquiera por Gerencia.',
             'Cada empresa ve solo su bitácora; Gerencia ve las dos.',
-            'Los avisos de WhatsApp no llevan datos de clientes: solo el hecho, el responsable, el motivo y el valor.',
+            'Los avisos llegan solo a los equipos que cada persona activó, y se pueden recibir sin cifras.',
           ].map((r, i) => <li key={i} className="flex gap-3"><b className="w-6 h-6 rounded-full shrink-0 grid place-items-center text-[12px] text-white" style={{ background: C.tinta }}>{i + 1}</b><span className="leading-snug">{r}</span></li>)}
         </ol>
       </section>
@@ -482,7 +360,7 @@ function Arquitectura() {
         {[
           ['auditoria_registro', 'Bitácora', 'fecha, empresa, módulo, tabla, registro, acción, antes, después, motivo, responsable (de la sesión)'],
           ['auditoria_hallazgos', 'Hallazgos', 'validación, fecha, detalle, valor, estado (abierto, revisado, resuelto), quién lo revisó y nota'],
-          ['avisos_whatsapp', 'Cola de avisos', 'tipo, mensaje, destinatario, modo (inmediato o resumen), estado de envío y de entrega, reintentos'],
+          ['avisos_dispositivos', 'Equipos con avisos', 'persona, equipo, avisos que recibe, valor mínimo de gasto, último envío y último error'],
         ].map(([t, n, c]) => (
           <div key={t} className="bg-white rounded-[18px] p-3.5 flex flex-col gap-1">
             <b className="text-[15px]">{n}</b>
@@ -494,8 +372,8 @@ function Arquitectura() {
 
       <section className="bg-white rounded-[18px] p-3.5 grid gap-3 md:grid-cols-2">
         <div>
-          <h3 className="font-extrabold text-[17px] mb-1.5" style={titulo}>Costo y tiempo de envío</h3>
-          <p className="text-[13.5px] leading-snug">El aviso sale de la base de datos directo a la API de WhatsApp de Meta, sin pasar por un asistente de inteligencia artificial: llega en segundos y no consume consultas. Meta cobra cada mensaje de plantilla según su tarifa para Colombia en la categoría Utilidad; los mensajes que se respondan dentro de las 24 horas siguientes a un mensaje suyo a la línea no se cobran como plantilla.</p>
+          <h3 className="font-extrabold text-[17px] mb-1.5" style={titulo}>Envío</h3>
+          <p className="text-[13.5px] leading-snug">El aviso sale de la base de datos directo al celular, sin costo por mensaje. Cada persona de Gerencia escoge cuáles recibe en Configuración, Avisos en el celular.</p>
         </div>
         <div>
           <h3 className="font-extrabold text-[17px] mb-1.5" style={titulo}>Orden de construcción</h3>
@@ -504,8 +382,7 @@ function Arquitectura() {
               ['Bitácora en 20 tablas de dinero e inventario; motivo obligatorio en Despacho y Liquidación cerradas', 'En funcionamiento'],
               ['Motivo obligatorio en Caja, Cartera, Compras, Inventario, Nómina y Precios, módulo por módulo', 'En curso'],
               ['Validaciones programadas y hallazgos con estado', 'Pendiente'],
-              ['Conexión con Meta corregida y avisos en tiempo real', 'Espera el número nuevo'],
-              ['Resumen diario y respuestas desde WhatsApp (marcar revisado)', 'Pendiente'],
+              ['Avisos en el celular en tiempo real', 'En funcionamiento'],
             ].map(([p, e], i) => (
               <li key={i} className="flex gap-3"><b className="tabular-nums shrink-0" style={{ color: C.gris }}>Fase {i + 1}</b><span className="leading-snug">{p} <span style={{ color: C.gris }}>· {e}</span></span></li>
             ))}

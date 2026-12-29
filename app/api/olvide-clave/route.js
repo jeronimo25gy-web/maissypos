@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/api-auth'
-import { enviarAlertaWhatsapp } from '@/lib/whatsapp-servidor'
 
 // "Olvide mi contrasena" para usuarios sin correo real (vendedores/auxiliar
 // con {usuario}@maissypos.internal): no se les puede mandar un enlace, asi que
@@ -23,28 +22,23 @@ export async function POST(request) {
   if (u.rol === 'gerencia') {
     const { data: ya } = await supabaseAdmin.from('plataforma_avisos').select('id').eq('usuario_id', u.id).eq('tipo', 'clave_olvidada').eq('atendido', false).limit(1)
     if (!ya?.length) {
-      await supabaseAdmin.from('plataforma_avisos').insert({ tipo: 'clave_olvidada', usuario_id: u.id, cliente_id: u.cliente_id, mensaje: `${u.nombre} (@${u.usuario}) olvidó su contraseña.` })
-      try { await enviarAlertaWhatsapp(`${u.nombre} (@${u.usuario}), Gerencia de un cliente, olvidó su contraseña. Ponle una clave temporal en Plataforma → Usuarios.`) } catch { /* opcional */ }
+      await supabaseAdmin.from('plataforma_avisos').insert({ tipo: 'clave_olvidada', usuario_id: u.id, cliente_id: u.cliente_id, mensaje: `${u.nombre} (@${u.usuario}), Gerencia de un cliente, olvidó su contraseña.` })
     }
     return respuesta
   }
 
   let empresaIds = u.empresas
   if (!empresaIds || empresaIds.length === 0) {
-    const { data: emps } = await supabaseAdmin.from('empresas').select('id').eq('activo', true)
+    // Solo las empresas de su cliente: a los demás no les llega el aviso.
+    const { data: emps } = await supabaseAdmin.from('empresas').select('id').eq('activo', true).eq('cliente_id', u.cliente_id)
     empresaIds = (emps || []).map(e => e.id)
   }
-  const mensaje = `${u.nombre} (@${u.usuario}) olvidó su contraseña. Ponle una nueva en Configuración → Usuarios → Contraseña.`
+  const mensaje = `${u.nombre} (@${u.usuario}) olvidó su contraseña. Asígnele una nueva en Configuración, Usuarios y permisos.`
   const hace15 = new Date(Date.now() - 15 * 60 * 1000).toISOString()
   const { data: reciente } = await supabaseAdmin.from('alertas_admin').select('id')
     .eq('tipo', 'clave_olvidada').eq('mensaje', mensaje).gte('created_at', hace15).limit(1)
   if (reciente && reciente.length > 0) return respuesta
 
   await supabaseAdmin.from('alertas_admin').insert(empresaIds.map(id => ({ empresa_id: id, tipo: 'clave_olvidada', mensaje })))
-  try {
-    await enviarAlertaWhatsapp(mensaje)
-  } catch {
-    // el aviso por WhatsApp es opcional
-  }
   return respuesta
 }

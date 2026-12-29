@@ -1,7 +1,8 @@
 'use client'
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import { TIPOS_AVISO, activarAvisos, apagarAvisos, cambiarAvisos, cargarAvisos, esIphone, instalada, permiteAvisos, probarAvisos, quitarAvisos } from '@/lib/avisos-celular'
-import { C, Tarjeta, H2, Boton } from '../gastos/ui'
+import InputDinero from '@/components/InputDinero'
+import { C, Tarjeta, H2, Boton, campo, campoEstilo } from '../gastos/ui'
 
 const Interruptor = ({ nombre, prendido, onCambio, disabled }) => (
   <button type="button" role="switch" aria-checked={prendido} disabled={disabled} onClick={onCambio}
@@ -12,6 +13,18 @@ const Interruptor = ({ nombre, prendido, onCambio, disabled }) => (
     </span>
   </button>
 )
+
+// Desde que valor avisa un gasto; se guarda al salir del campo.
+function GastoDesde({ valor, onGuardar }) {
+  const [v, setV] = useState(String(valor))
+  const guardar = () => { const n = Number(v); if (!v || !(n >= 0)) setV(String(valor)); else if (n !== Number(valor)) onGuardar(n) }
+  return (
+    <label className="flex items-center justify-between gap-3 min-h-[56px] pl-4 text-[15px]" style={{ borderBottom: `1px solid ${C.linea}` }}>
+      Desde
+      <InputDinero entero value={v} onChange={e => setV(e.target.value)} onBlur={guardar} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} className={campo + ' !w-[140px] text-right tabular-nums'} style={campoEstilo} />
+    </label>
+  )
+}
 
 const Pasos = ({ pasos }) => (
   <ol className="flex flex-col gap-2 m-0 p-0 list-none">
@@ -58,7 +71,12 @@ export default function AvisosCelular() {
           <div className="flex flex-col">
             {TIPOS_AVISO.map(([k, n]) => {
               const prendido = este.tipos.includes(k)
-              return <Interruptor key={k} nombre={n} prendido={prendido} disabled={ocupado} onCambio={() => cambiar({ tipos: prendido ? este.tipos.filter(t => t !== k) : [...este.tipos, k] })} />
+              return (
+                <Fragment key={k}>
+                  <Interruptor nombre={n} prendido={prendido} disabled={ocupado} onCambio={() => cambiar({ tipos: prendido ? este.tipos.filter(t => t !== k) : [...este.tipos, k] })} />
+                  {k === 'gasto' && prendido && <GastoDesde valor={este.gasto_desde} onGuardar={v => cambiar({ gasto_desde: v })} />}
+                </Fragment>
+              )
             })}
             <div className="mt-3"><Interruptor nombre="Avisos sin cifras" prendido={este.ocultar_valores} disabled={ocupado} onCambio={() => cambiar({ ocultar_valores: !este.ocultar_valores })} /></div>
           </div>

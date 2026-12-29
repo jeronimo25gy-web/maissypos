@@ -671,7 +671,7 @@ function TabEmpresa({ puedeEditar }) {
 
       <div className="mb-4">
         <label className="text-xs font-bold text-gray-600 block mb-2">Alertar cambio de precio en Compras</label>
-        <p className="text-xs text-gray-400 mb-2">Si alguien registra una compra con un precio distinto al que tenia el producto, te llega una alerta al Ejecutivo y por WhatsApp para que pidas la factura y confirmes el cambio.</p>
+        <p className="text-xs text-gray-400 mb-2">Si alguien registra una compra con un precio distinto al que tenia el producto, te llega una alerta al Ejecutivo para que pidas la factura y confirmes el cambio.</p>
         <button disabled={!puedeEditar} onClick={toggleAlertaCambioPrecio}
           className={`px-4 py-2 rounded-lg text-sm font-bold transition-colors disabled:opacity-60 ${empresa.alertar_cambio_precio_compra ? 'bg-brand text-white' : 'bg-gray-100 text-gray-600'}`}>
           {empresa.alertar_cambio_precio_compra ? 'Activada' : 'Desactivada'}
