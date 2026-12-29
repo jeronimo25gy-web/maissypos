@@ -17,6 +17,9 @@ import Stepper from '@/components/Stepper'
 import CampoFecha from '@/components/CampoFecha'
 import { PageHeader } from '@/components/ui'
 import InputDinero from '@/components/InputDinero'
+import CuentasPago from '@/components/CuentasPago'
+import { partesNuevas, salidasDe } from '@/lib/cuentas-varias'
+import { registrarPagoProveedor } from '@/lib/salidas'
 import { cargarPorPagar, pendientesPorSaldo } from '@/lib/por-pagar'
 import CorregirCompra from './CorregirCompra'
 import EstadoCuentaProveedor from './EstadoCuentaProveedor'
@@ -80,7 +83,9 @@ export default function Compras() {
   const [cargandoCuentas, setCargandoCuentas] = useState(false)
   const [pagando, setPagando] = useState(null)
   const [pagandoConCuenta, setPagandoConCuenta] = useState(null)
-  const [cuentaPagoId, setCuentaPagoId] = useState('')
+  // De qué cuentas sale el pago (lib/cuentas-varias.js); 'empresa:id' = lo pagó otra empresa.
+  const [partesPago, setPartesPago] = useState(() => partesNuevas())
+  const cuentaPagoId = partesPago[0].cuentaId
   const [cuentas, setCuentas] = useState([])
   const [estadoCuenta, setEstadoCuenta] = useState(null) // { id, nombre }
   const [cxpDetalle, setCxpDetalle] = useState({})
@@ -428,7 +433,7 @@ export default function Compras() {
 
   // Abono parcial o pago total (valor = todo el saldo): la funcion de la
   // base registra el abono en el historial, baja el saldo y saca la plata de
-  // la cuenta, todo junto.
+  // la cuenta, todo junto. Con varias cuentas queda un abono por cada una.
   const registrarAbonoProveedor = async (proveedorId, total) => {
     const valor = parseFloat(valorAbono) || 0
     if (valor <= 0) { alert('Escribe cuanto se abona'); return }
@@ -439,20 +444,17 @@ export default function Compras() {
     // estaban pagadas) para que dejen de salir como pendientes.
     const { cubiertas } = pendientesPorSaldo(cxpDetalle[proveedorId] || [], total)
     const compraIds = [...Object.keys(selPago.compras).filter(id => selPago.compras[id]), ...cubiertas.map(c => c.id)].filter(id => !String(id).startsWith('legacy-'))
+    let resta
     setPagando(proveedorId)
-    const { data: resta, error } = await supabase.rpc('abonar_proveedor', {
-      p_proveedor_id: proveedorId,
-      p_valor: valor,
-      p_cuenta_id: pagadoPor ? null : cuentaPagoId,
-      p_pagado_por: pagadoPor,
-      p_fecha: obtenerFechaActual(),
-      p_nota: notaAbono,
-      p_usuario: usuario?.nombre || null,
-      p_compra_ids: compraIds.length ? compraIds : null,
-    })
-    if (error) { alert('Error: ' + error.message); setPagando(null); return }
+    try {
+      resta = await registrarPagoProveedor({
+        proveedorId, fecha: obtenerFechaActual(), valor, nota: notaAbono.trim(), usuario: usuario?.nombre || null,
+        salidas: pagadoPor ? [] : salidasDe(partesPago, valor), pagadoPor,
+        compraIds: compraIds.length ? compraIds : null,
+      })
+    } catch (e) { alert(e.message); setPagando(null); return }
     setPagandoConCuenta(null)
-    setCuentaPagoId('')
+    setPartesPago(partesNuevas())
     setValorAbono('')
     setNotaAbono('')
     setSelPago({ compras: {}, descuentos: {} })
@@ -1022,17 +1024,14 @@ export default function Compras() {
                               </label>
                               <button type="button" onClick={() => setValorAbono(String(g.total))} className="shrink-0 bg-white px-4 min-h-[42px] rounded-xl text-sm font-bold">Todo</button>
                             </div>
-                            <select value={cuentaPagoId} onChange={e => setCuentaPagoId(e.target.value)} className={campo} style={{ borderColor: C.linea }} aria-label="De dónde sale la plata">
-                              <option value="">¿De dónde sale la plata?</option>
-                              {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-                              {proveedores.filter(p => p.empresa_grupo_id && p.id !== g.proveedorId).map(p => <option key={p.id} value={'empresa:' + p.empresa_grupo_id}>Lo pagó {p.nombre}</option>)}
-                            </select>
+                            <CuentasPago cuentas={cuentas} partes={partesPago} onPartes={setPartesPago} total={parseFloat(valorAbono) || 0} disabled={pagando === g.proveedorId}
+                              extras={proveedores.filter(p => p.empresa_grupo_id && p.id !== g.proveedorId).map(p => ({ id: 'empresa:' + p.empresa_grupo_id, nombre: `Lo pagó ${p.nombre}` }))} />
                             {cuentaPagoId.startsWith('empresa:') && <p className="text-[13px]" style={{ color: C.gris }}>No sale plata de las cuentas de esta empresa. Lo que se le debe a {proveedores.find(p => p.empresa_grupo_id === cuentaPagoId.slice(8))?.nombre} sube {parseFloat(valorAbono) > 0 ? $(parseFloat(valorAbono)) : 'ese valor'} y allá queda el cobro en Cartera.</p>}
                             <input type="text" value={notaAbono} onChange={e => setNotaAbono(e.target.value)} placeholder="Nota (opcional): transferencia, recibo…" className={campo} style={{ borderColor: C.linea }} />
                             {parseFloat(valorAbono) > g.total + 0.5 && <p className="text-[13px] font-bold" style={{ color: C.verde }}>Quedan {$(parseFloat(valorAbono) - g.total)} a favor de la empresa.</p>}
                             {parseFloat(valorAbono) > 0 && parseFloat(valorAbono) <= g.total && <p className="text-[13px]" style={{ color: C.gris }}>{parseFloat(valorAbono) >= g.total ? 'Queda pagado del todo.' : `Queda debiendo ${$(g.total - parseFloat(valorAbono))}.`} {Object.values(selPago.compras).some(Boolean) ? 'Las compras escogidas quedan pagadas.' : 'Sin compras escogidas, el abono baja el saldo y cubre primero las compras más viejas.'}</p>}
                             <div className="flex gap-2">
-                              <button onClick={() => { setPagandoConCuenta(null); setCuentaPagoId(''); setValorAbono(''); setNotaAbono(''); setSelPago({ compras: {}, descuentos: {} }) }} className="flex-1 bg-white min-h-[44px] rounded-xl text-sm font-bold">Cancelar</button>
+                              <button onClick={() => { setPagandoConCuenta(null); setPartesPago(partesNuevas()); setValorAbono(''); setNotaAbono(''); setSelPago({ compras: {}, descuentos: {} }) }} className="flex-1 bg-white min-h-[44px] rounded-xl text-sm font-bold">Cancelar</button>
                               <button onClick={() => registrarAbonoProveedor(g.proveedorId, g.total)} disabled={pagando === g.proveedorId} className="flex-1 min-h-[44px] rounded-xl text-sm font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>{pagando === g.proveedorId ? 'Guardando…' : 'Registrar abono'}</button>
                             </div>
                           </div>

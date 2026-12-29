@@ -6,10 +6,13 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { puedeVerModulo, puedeAnular } from '@/lib/permisos'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
+import { registrarGasto } from '@/lib/salidas'
+import { partesNuevas, salidasDe, textoCuentas, cuentasDeRegistros } from '@/lib/cuentas-varias'
 import { subirSoporte, verSoporte } from '@/lib/soportes'
 import { CLASIFICACION, proximaFecha, cargarProgramados, esDeVehiculo } from '@/lib/gastos'
 import { PageHeader } from '@/components/ui'
 import InputDinero from '@/components/InputDinero'
+import CuentasPago from '@/components/CuentasPago'
 import Exportar from '@/components/Exportar'
 import { C, $, fechaCorta, pct, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo, Segmento } from './ui'
 import CampoFecha from '@/components/CampoFecha'
@@ -27,7 +30,7 @@ const nombreMes = (mes) => NOMBRE_MES[Number(mes.slice(5, 7)) - 1]
 const esPrestamo = (cat) => (cat || '').toLowerCase().includes('restamo')
 // Gastos que pueden ser de un carro: se puede escoger cuál y suma a su costo en Vehículos.
 const esMantenimiento = (cat) => /mantenimiento/i.test(cat || '')
-const formVacio = (hoy) => ({ fecha: hoy, categoria: '', descripcion: '', valor: '', cuentaId: '', empleadoId: '', rutaId: '', vehiculoId: '', mantTipo: '', mantKm: '', foto: null, programar: false, dia: String(Number(hoy.slice(8, 10))), variable: false, programadoId: null })
+const formVacio = (hoy) => ({ fecha: hoy, categoria: '', descripcion: '', valor: '', partes: partesNuevas(), empleadoId: '', rutaId: '', vehiculoId: '', mantTipo: '', mantKm: '', foto: null, programar: false, dia: String(Number(hoy.slice(8, 10))), variable: false, programadoId: null })
 
 export default function Gastos({ embebido = false, cuentaInicial = '', fechaInicial = '' }) {
   const router = useRouter()
@@ -36,7 +39,7 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
   const [empresa, setEmpresa] = useState(null)
   const [mes, setMes] = useState(hoy.slice(0, 7))
   const [datos, setDatos] = useState(null)
-  const [form, setForm] = useState(() => ({ ...formVacio(hoy), cuentaId: cuentaInicial, fecha: fechaInicial || hoy }))
+  const [form, setForm] = useState(() => ({ ...formVacio(hoy), partes: partesNuevas(cuentaInicial), fecha: fechaInicial || hoy }))
   const [guardando, setGuardando] = useState(false)
   const [creandoCat, setCreandoCat] = useState(false)
   const [filtro, setFiltro] = useState('')
@@ -61,6 +64,9 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
       cargarProgramados(id),
       supabase.from('vehiculos').select('id, placa, marca, ruta_id, clase').eq('empresa_id', id).order('placa'),
     ])
+    // De qué cuentas salió cada gasto (puede ser de varias).
+    const de = await cuentasDeRegistros('gasto', (gastos || []).filter(g => g.cuenta_id).map(g => g.id)).catch(() => ({}))
+    ;(gastos || []).forEach(g => { g.salidas = de[g.id] || [] })
     setDatos({ gastos: gastos || [], previos: previos || [], cats: cats || [], cuentas: cuentas || [], empleados: empleados || [], rutas: rutas || [], programados, vehiculos: vehiculos || [] })
   }, [mes])
   useEffect(() => { if (usuario) cargar() }, [usuario, cargar])
@@ -91,24 +97,11 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
     setGuardando(true)
     try {
       const id = getEmpresaId()
-      let programadoId = form.programadoId
-      if (form.programar && !programadoId) {
-        const { data: p, error } = await supabase.from('gastos_programados').insert({
-          empresa_id: id, nombre: form.descripcion.trim() || form.categoria, categoria: form.categoria, valor, valor_variable: form.variable,
-          dia: Math.min(31, Math.max(1, parseInt(form.dia) || 1)), cuenta_id: form.cuentaId || null, ruta_id: form.rutaId || null,
-        }).select().single()
-        if (error) throw new Error(error.message)
-        programadoId = p.id
-      }
-      const soporte = form.foto ? await subirSoporte(form.foto, 'gastos') : null
-      const { data: g, error } = await supabase.from('gastos_admin').insert({
-        empresa_id: id, fecha: form.fecha, categoria: form.categoria, descripcion: form.descripcion.trim() || null, valor,
-        registrado_por: usuario.nombre, cuenta_id: form.cuentaId || null, empleado_id: esPrestamo(form.categoria) ? (form.empleadoId || null) : null,
-        ruta_id: form.rutaId || null, soporte_url: soporte, programado_id: programadoId,
-        vehiculo_id: form.vehiculoId || null,
-      }).select().single()
-      if (error) throw new Error(error.message)
-      if (programadoId) await supabase.from('gastos_programados').update({ ultimo_mes: form.fecha.slice(0, 7) }).eq('id', programadoId)
+      const soporte = await registrarGasto({
+        fecha: form.fecha, categoria: form.categoria, descripcion: form.descripcion.trim(), valor, salidas: salidasDe(form.partes, valor), usuario: usuario.nombre, foto: form.foto,
+        programadoId: form.programadoId, programar: form.programar && !form.programadoId ? { dia: Math.min(31, Math.max(1, parseInt(form.dia) || 1)), variable: form.variable } : null,
+        rutaId: form.rutaId, vehiculoId: form.vehiculoId, empleadoId: esPrestamo(form.categoria) ? form.empleadoId : null,
+      })
       // Mantenimiento pagado desde la oficina: queda también en el historial del
       // carro (cuenta para su plan de mantenimiento en Vehículos).
       if (form.vehiculoId && esMantenimiento(form.categoria)) {
@@ -122,22 +115,15 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
         })
         if (e3) alert('El gasto quedó registrado, pero no se pudo anotar en el historial del carro: ' + e3.message)
       }
-      if (form.cuentaId) {
-        const { error: e2 } = await supabase.from('movimientos_tesoreria').insert({
-          empresa_id: id, cuenta_id: form.cuentaId, fecha: form.fecha, tipo: 'salida', monto: valor,
-          concepto: `Gasto: ${form.categoria}${form.descripcion.trim() ? ' - ' + form.descripcion.trim() : ''}`, referencia_tipo: 'gasto', referencia_id: g.id,
-        })
-        if (e2) alert('El gasto quedó registrado, pero no se pudo registrar la salida de la cuenta: ' + e2.message)
-      }
       setForm(formVacio(hoy))
       await cargar()
-    } catch (e) { alert('No se pudo registrar: ' + e.message) }
+    } catch (e) { alert(e.message) }
     setGuardando(false)
   }
 
   // Registrar un gasto programado: llena el formulario con sus datos.
   const usarProgramado = (p) => {
-    setForm({ ...formVacio(hoy), categoria: p.categoria, descripcion: p.nombre, valor: p.valor_variable ? '' : String(p.valor), cuentaId: p.cuenta_id || '', rutaId: p.ruta_id || '', programadoId: p.id, variable: p.valor_variable })
+    setForm({ ...formVacio(hoy), categoria: p.categoria, descripcion: p.nombre, valor: p.valor_variable ? '' : String(p.valor), partes: partesNuevas(p.cuenta_id || ''), rutaId: p.ruta_id || '', programadoId: p.id, variable: p.valor_variable })
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -151,7 +137,7 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
       { titulo: 'Por categoría', tabla: { columnas: [{ titulo: 'Categoría' }, { titulo: 'Clasificación' }, { titulo: nombreMes(mes), tipo: 'pesos' }, { titulo: nombreMes(mesAnterior(mes)), tipo: 'pesos' }],
         filas: filasCat.map(f => [f.nombre, CLASIFICACION[f.clase]?.nombre || 'Sin clasificar', f.mes, f.ant]), total: ['Total', '', total, totalAnt] } },
       { titulo: 'Movimientos', tabla: { columnas: [{ titulo: 'Fecha' }, { titulo: 'Categoría' }, { titulo: 'Descripción' }, { titulo: 'Cuenta' }, { titulo: 'Valor', tipo: 'pesos' }],
-        filas: vigentes.map(g => [g.fecha, g.categoria, g.descripcion || '', g.cuentas?.nombre || '', Number(g.valor)]), total: ['Total', '', '', '', total] } },
+        filas: vigentes.map(g => [g.fecha, g.categoria, g.descripcion || '', textoCuentas(g.salidas) || g.cuentas?.nombre || '', Number(g.valor)]), total: ['Total', '', '', '', total] } },
     ],
   })
 
@@ -193,13 +179,8 @@ export default function Gastos({ embebido = false, cuentaInicial = '', fechaInic
                 </select>
               </Campo>
               <Campo etiqueta="Valor"><InputDinero value={form.valor} onChange={e => setForm({ ...form, valor: e.target.value })} placeholder="$" className={campo} style={campoEstilo} /></Campo>
-              <Campo etiqueta="Pagado desde">
-                <select value={form.cuentaId} onChange={e => setForm({ ...form, cuentaId: e.target.value })} className={campo} style={campoEstilo}>
-                  <option value="">Sin registrar en una cuenta</option>
-                  {datos.cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-                </select>
-              </Campo>
               <Campo etiqueta="Fecha"><CampoFecha value={form.fecha} max={hoy} onChange={e => setForm({ ...form, fecha: e.target.value })} className={campo} style={campoEstilo} /></Campo>
+              <div className={'min-w-0 ' + (form.partes.length > 1 ? 'col-span-full' : hayProgramados ? '' : 'min-[480px]:col-span-2 lg:col-span-1')}><CuentasPago cuentas={datos.cuentas} partes={form.partes} onPartes={partes => setForm(f => ({ ...f, partes }))} total={parseFloat(form.valor) || 0} etiqueta="Pagado desde" vacio="Sin registrar en una cuenta" disabled={guardando} /></div>
             </div>
             {creandoCat && <NuevaCategoria cats={datos.cats} produce={produce} onCancelar={() => setCreandoCat(false)} onCreada={async (n) => { setCreandoCat(false); await cargar(); setForm(f => ({ ...f, categoria: n })) }} />}
             {form.categoria && !clase[form.categoria] && (
@@ -387,13 +368,7 @@ function Movimiento({ g, primero, esAdmin, usuario, alCambiar }) {
   const anular = async () => {
     if (!motivo.trim()) { alert('Escriba el motivo de la anulación.'); return }
     setOcupado(true)
-    const { error } = await supabase.from('gastos_admin').update({ anulado: true, anulado_por: usuario.nombre, anulado_motivo: motivo.trim() }).eq('id', g.id)
-    if (!error && g.cuenta_id) {
-      await supabase.from('movimientos_tesoreria').insert({
-        empresa_id: g.empresa_id, cuenta_id: g.cuenta_id, fecha: obtenerFechaActual(), tipo: 'entrada', monto: Number(g.valor),
-        concepto: `Anulación de gasto: ${g.categoria}${g.descripcion ? ' - ' + g.descripcion : ''}`, referencia_tipo: 'gasto', referencia_id: g.id,
-      })
-    }
+    const { error } = await supabase.rpc('anular_gasto', { p_id: g.id, p_motivo: motivo.trim(), p_usuario: usuario.nombre })
     setOcupado(false)
     if (error) { alert('No se pudo anular: ' + error.message); return }
     setAnulando(false)
@@ -404,7 +379,7 @@ function Movimiento({ g, primero, esAdmin, usuario, alCambiar }) {
       <div className="grid gap-2.5 items-start" style={{ gridTemplateColumns: 'minmax(0,1fr) auto' }}>
         <span className="min-w-0">
           <b>{g.categoria}</b>{g.rutas?.nombre ? <span style={{ color: C.gris }}> · {g.rutas.nombre}</span> : ''}
-          <span className="block text-[13px]" style={{ color: C.gris }}>{fechaCorta(g.fecha)}{g.descripcion ? ` · ${g.descripcion}` : ''}{g.cuentas?.nombre ? ` · ${g.cuentas.nombre}` : ''} · {g.registrado_por}</span>
+          <span className="block text-[13px]" style={{ color: C.gris }}>{fechaCorta(g.fecha)}{g.descripcion ? ` · ${g.descripcion}` : ''}{g.cuentas?.nombre ? ` · ${textoCuentas(g.salidas) || g.cuentas.nombre}` : ''} · {g.registrado_por}</span>
           {g.anulado && <span className="block text-[13px]" style={{ color: C.rojo }}>Anulado por {g.anulado_por}: {g.anulado_motivo}</span>}
           {!g.anulado && (
             <span className="flex gap-3 mt-1 flex-wrap">

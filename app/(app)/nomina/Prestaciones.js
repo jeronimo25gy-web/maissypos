@@ -7,6 +7,8 @@ import { conAuxilio, conPrestaciones, dias360 } from '@/lib/nomina'
 import { subirSoporte, verSoporte } from '@/lib/soportes'
 import InputDinero from '@/components/InputDinero'
 import CampoFecha from '@/components/CampoFecha'
+import CuentasPago from '@/components/CuentasPago'
+import { partesNuevas, salidasDe, textoCuentas, enviarPago, cuentasDeRegistros } from '@/lib/cuentas-varias'
 import { C, $, titulo, campo, campoEstilo, Campo, Boton, Pill, Tarjeta, H2, Nota } from '../gastos/ui'
 
 // Cesantías, intereses y vacaciones que se le pagan al empleado durante el año
@@ -31,6 +33,7 @@ export default function Prestaciones({ base, usuario }) {
   const [variable, setVariable] = useState({})
   const [empId, setEmpId] = useState('')
   const [f, setF] = useState({})
+  const [partes, setPartes] = useState(() => partesNuevas())
   const [confirmar, setConfirmar] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [anulando, setAnulando] = useState(null)
@@ -49,7 +52,8 @@ export default function Prestaciones({ base, usuario }) {
     const v = {}
     ;(nom || []).forEach(x => { const a = (v[x.empleado_id] = v[x.empleado_id] || { com: 0, he: 0, meses: new Set() }); a.com += Number(x.comision || 0); a.he += Number(x.horas_extra || 0); a.meses.add(x.periodo) })
     setVariable(Object.fromEntries(Object.entries(v).map(([k, a]) => [k, { com: a.com / a.meses.size, he: a.he / a.meses.size }])))
-    setPagos(ps || [])
+    const de = await cuentasDeRegistros('nomina', (ps || []).map(x => x.id)).catch(() => ({}))
+    setPagos((ps || []).map(x => ({ ...x, salidas: de[x.id] || [] })))
   }, [])
   useEffect(() => { cargar() }, [cargar])
 
@@ -57,7 +61,7 @@ export default function Prestaciones({ base, usuario }) {
 
   const e = activos.find(x => x.id === empId)
   const set = (k, v) => { setF(a => ({ ...a, [k]: v })); setConfirmar(false); setError('') }
-  const escoger = (id) => { setEmpId(id); setF({ fecha: hoy, cuentaId: f.cuentaId || '', incluye: {} }); setConfirmar(false); setError(''); setAviso('') }
+  const escoger = (id) => { setEmpId(id); setF({ fecha: hoy, incluye: {} }); setPartes(x => partesNuevas(x[0].cuentaId)); setConfirmar(false); setError(''); setAviso('') }
 
   let c = null
   if (e) {
@@ -83,22 +87,22 @@ export default function Prestaciones({ base, usuario }) {
     if (!c.total) return setError('Escoja qué se le pagó.')
     if ((c.valor.cesantias || c.valor.intereses) && c.cesHasta < c.cesDesde) return setError('En cesantías, la fecha final va antes que la inicial.')
     if (c.valor.vacaciones && c.vacHasta < c.vacDesde) return setError('En vacaciones, la fecha final va antes que la inicial.')
-    if (!f.cuentaId) return setError('Escoja la cuenta de donde salió la plata.')
+    try { if (!salidasDe(partes, c.total).length) return setError('Escoja la cuenta de donde salió la plata.') } catch (err) { return setError(err.message) }
     if (!motivo) return setError('Escoja el motivo.')
     setError(''); setConfirmar(true)
   }
   const pagar = async () => {
     setGuardando(true); setError('')
     try {
-      const soporte = f.foto ? await subirSoporte(f.foto, 'prestaciones') : null
-      const { error: e1 } = await supabase.rpc('pagar_prestaciones', {
-        p_empleado: e.id, p_cuenta: f.cuentaId, p_fecha: f.fecha || hoy, p_motivo: motivo, p_soporte: soporte,
-        p_datos: { ...c.valor, ces_desde: c.cesDesde, ces_hasta: c.cesHasta, ces_base: c.cesBase, vac_desde: c.vacDesde, vac_hasta: c.vacHasta, vac_base: c.vacBase },
+      const fecha = f.fecha || hoy, salidas = salidasDe(partes, c.total)
+      const datos = { ...c.valor, ces_desde: c.cesDesde, ces_hasta: c.cesHasta, ces_base: c.cesBase, vac_desde: c.vacDesde, vac_hasta: c.vacHasta, vac_base: c.vacBase }
+      await enviarPago({
+        tipo: 'prestaciones', usuario: usuario.nombre, datos: [e.id, fecha, salidas, datos, motivo, f.foto && [f.foto.name, f.foto.size]],
+        armar: async () => [{ op: 'prestaciones', empleado_id: e.id, fecha, datos, motivo, soporte: f.foto ? await subirSoporte(f.foto, 'prestaciones') : null, cuentas: salidas.map(s => ({ cuenta_id: s.cuentaId, monto: s.monto })) }],
       })
-      if (e1) throw e1
       setAviso(`Pago registrado: ${$(c.total)} a ${e.nombre}.`)
-      setEmpId(''); setF({}); await cargar()
-    } catch (err) { setError('No se pudo registrar: ' + (err.message || err)) }
+      setEmpId(''); setF({}); setPartes(partesNuevas()); await cargar()
+    } catch (err) { setError(err.message || String(err)) }
     setConfirmar(false); setGuardando(false)
   }
   const anular = async (x) => {
@@ -106,7 +110,7 @@ export default function Prestaciones({ base, usuario }) {
     const { error: e1 } = await supabase.rpc('anular_prestaciones', { p_id: x.id, p_motivo: motivoAnular })
     setGuardando(false)
     if (e1) { setError(e1.message); return }
-    setAnulando(null); setMotivoAnular(''); setAviso('Pago anulado: el valor volvió a la cuenta.'); cargar()
+    setAnulando(null); setMotivoAnular(''); setAviso('Pago anulado: el valor volvió a cada cuenta.'); cargar()
   }
 
   return (
@@ -121,12 +125,6 @@ export default function Prestaciones({ base, usuario }) {
             </select>
           </Campo>
           {e && <Campo etiqueta="Fecha de pago"><CampoFecha value={f.fecha || hoy} max={hoy} onChange={x => x.target.value && set('fecha', x.target.value)} className={campo} style={campoEstilo} /></Campo>}
-          {e && <Campo etiqueta="Sale de la cuenta">
-            <select value={f.cuentaId || ''} onChange={x => set('cuentaId', x.target.value)} className={campo} style={campoEstilo}>
-              <option value="">Escoger cuenta</option>
-              {cuentas.map(x => <option key={x.id} value={x.id}>{x.nombre}</option>)}
-            </select>
-          </Campo>}
         </div>
 
         {e && (
@@ -166,9 +164,10 @@ export default function Prestaciones({ base, usuario }) {
                 <input type="file" accept="image/*,application/pdf" onChange={x => set('foto', x.target.files?.[0] || null)} className={campo + ' py-2 text-[13px]'} style={campoEstilo} />
               </Campo>
             </div>
+            <div className="max-w-[520px]"><CuentasPago cuentas={cuentas} partes={partes} onPartes={x => { setPartes(x); setConfirmar(false); setError('') }} total={c.total} disabled={guardando} /></div>
             <div className="flex justify-between items-center gap-3 flex-wrap rounded-xl p-3" style={{ background: C.suave }}>
               {confirmar
-                ? <span className="text-[14px]">Salen <b>{$(c.total)}</b> de {cuentas.find(x => x.id === f.cuentaId)?.nombre} el {fechaCorta(f.fecha || hoy)} para {e.nombre}.</span>
+                ? <span className="text-[14px]">Salen <b>{$(c.total)}</b> de {textoCuentas(salidasDe(partes, c.total), cuentas)} el {fechaCorta(f.fecha || hoy)} para {e.nombre}.</span>
                 : <span><span className="block text-[13px] font-bold" style={{ color: C.gris }}>Total pagado</span><b className="text-[24px] leading-tight tabular-nums" style={titulo}>{$(c.total)}</b></span>}
               <span className="flex gap-2 flex-wrap">
                 {confirmar && <Boton onClick={() => setConfirmar(false)}>Cancelar</Boton>}
@@ -188,7 +187,7 @@ export default function Prestaciones({ base, usuario }) {
           <div key={x.id} data-fila className="flex flex-col gap-2 pt-3" style={{ borderTop: i ? `1px solid ${C.linea}` : 0, opacity: x.anulado ? 0.65 : 1 }}>
             <div className="flex justify-between items-start gap-3 flex-wrap">
               <span className="min-w-0 leading-tight"><b className="text-[15px]">{empleados.find(y => y.id === x.empleado_id)?.nombre || 'Empleado'}</b>
-                <span className="block text-[13px]" style={{ color: C.gris }}>{fechaCorta(x.fecha)} · {x.cuentas?.nombre} · {x.motivo} · {x.registrado_por}</span></span>
+                <span className="block text-[13px]" style={{ color: C.gris }}>{fechaCorta(x.fecha)} · {textoCuentas(x.salidas, cuentas) || x.cuentas?.nombre} · {x.motivo} · {x.registrado_por}</span></span>
               <span className="flex items-center gap-2">{x.anulado && <Pill tono="rojo">Anulado</Pill>}<b className="text-[19px] tabular-nums" style={titulo}>{$(x.valor)}</b></span>
             </div>
             <div className="flex flex-wrap gap-x-5 gap-y-1 text-[13.5px] tabular-nums">

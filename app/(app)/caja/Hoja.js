@@ -4,11 +4,13 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { moverPlata } from '@/lib/finanzas'
-import { registrarGasto, registrarSeguridadSocial, nombreMes, mesAnterior } from '@/lib/salidas'
+import { registrarGasto, registrarSeguridadSocial, registrarPrestamo, registrarPagoProveedor, nombreMes, mesAnterior } from '@/lib/salidas'
 import { registrarPagoObligacion, interesSugerido, mesesSinPagar, nombreMesCorto } from '@/lib/obligaciones'
 import { TIPO_MOVIMIENTO } from '@/lib/tesoreria-tipos'
 import { CLASIFICACION } from '@/lib/gastos'
+import { partesNuevas, salidasDe, textoCuentas } from '@/lib/cuentas-varias'
 import InputDinero from '@/components/InputDinero'
+import CuentasPago from '@/components/CuentasPago'
 import CampoFecha from '@/components/CampoFecha'
 import { C, $, titulo, campo, campoEstilo, Campo, Boton } from '../gastos/ui'
 import { NuevaCategoria } from '../gastos/Categorias'
@@ -248,6 +250,7 @@ function Denominaciones({ titulo: t, lista, conteo, setConteo }) {
 }
 
 // Registros rápidos desde la hoja: salen de esta cuenta con la fecha de la hoja.
+// Un pago puede repartirse también en otras cuentas.
 const num = (v) => { const n = parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? n : 0 }
 function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, onCerrar, onListo, onMasOpciones, onRecargar }) {
   const obligaciones = datos.salidas?.obligaciones || []
@@ -263,6 +266,7 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
     obligacionId: pre.obligacionId || '', ...(pre.obligacionId ? sugerirCuota(pre.obligacionId) : { capital: '', intereses: '' }),
     periodo: pre.periodo || mesAnterior(fecha.slice(0, 7)), planilla: '',
   }))
+  const [partes, setPartes] = useState(() => partesNuevas(cuenta.id))
   const [creandoCat, setCreandoCat] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
@@ -275,42 +279,43 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
   const catSel = datos.cats.find(c => c.nombre === f.categoria)
   const pilaPagada = (datos.salidas?.pila.pagos || []).filter(x => x.periodo === f.periodo)
 
+  // Un traslado o un retiro sale solo de esta cuenta.
+  const repartible = tipo !== 'traslado' && tipo !== 'retiro'
+
   const guardar = async () => {
     if (!(valor > 0)) { setError('Escriba el valor.'); return }
     setGuardando(true); setError('')
     try {
+      const salidas = salidasDe(repartible ? partes : partesNuevas(cuenta.id), valor)
+      const deCuentas = salidas.length > 1 ? ` Sale de ${textoCuentas(salidas, datos.cuentas)}.` : ''
       if (tipo === 'gasto') {
         if (!f.categoria) throw new Error('Escoja la categoría.')
         if (catSel?.de_vehiculo && (datos.vehiculos || []).length && !f.vehiculoId) throw new Error('Escoja el vehículo.')
         const veh = catSel?.de_vehiculo ? (datos.vehiculos || []).find(v => v.id === f.vehiculoId) : null
-        await registrarGasto({ fecha, categoria: f.categoria, descripcion: f.nota.trim(), valor, cuentaId: cuenta.id, vehiculoId: veh?.id || null, rutaId: veh?.ruta_id || null, programadoId: f.programadoId, foto: f.foto, usuario: usuario.nombre })
-        await onListo(`Gasto registrado: ${f.categoria}${f.nota.trim() ? ' · ' + f.nota.trim() : ''}, ${$(valor)}.`)
+        await registrarGasto({ fecha, categoria: f.categoria, descripcion: f.nota.trim(), valor, salidas, vehiculoId: veh?.id || null, rutaId: veh?.ruta_id || null, programadoId: f.programadoId, foto: f.foto, usuario: usuario.nombre })
+        await onListo(`Gasto registrado: ${f.categoria}${f.nota.trim() ? ' · ' + f.nota.trim() : ''}, ${$(valor)}.${deCuentas}`)
       } else if (tipo === 'cuota') {
         if (!oblSel) throw new Error('Escoja la obligación.')
         const capital = num(f.capital), intereses = num(f.intereses)
         if (capital > oblSel.saldo + 0.5) throw new Error(`El capital no puede pasar del saldo de ${$(oblSel.saldo)}.`)
-        await registrarPagoObligacion(oblSel, { fecha, capital, intereses, cuentaId: cuenta.id, usuario: usuario.nombre })
-        await onListo(`Cuota de ${nombreMesCorto(mesesSinPagar(oblSel, fecha)[0] || fecha.slice(0, 7))} de ${oblSel.entidad} registrada: ${$(valor)} (capital ${$(capital)}, intereses ${$(intereses)}).`)
+        await registrarPagoObligacion(oblSel, { fecha, capital, intereses, salidas, usuario: usuario.nombre })
+        await onListo(`Cuota de ${nombreMesCorto(mesesSinPagar(oblSel, fecha)[0] || fecha.slice(0, 7))} de ${oblSel.entidad} registrada: ${$(valor)} (capital ${$(capital)}, intereses ${$(intereses)}).${deCuentas}`)
       } else if (tipo === 'seguridad') {
         if (!/^\d{4}-\d{2}$/.test(f.periodo)) throw new Error('Escoja el mes que cubre la planilla.')
-        await registrarSeguridadSocial({ periodo: f.periodo, fecha, valor, cuentaId: cuenta.id, planilla: f.planilla.trim(), notas: f.nota.trim(), usuario: usuario.nombre })
-        await onListo(`Seguridad social de ${nombreMes(f.periodo)} registrada: ${$(valor)}.`)
+        await registrarSeguridadSocial({ periodo: f.periodo, fecha, valor, salidas, planilla: f.planilla.trim(), notas: f.nota.trim(), usuario: usuario.nombre })
+        await onListo(`Seguridad social de ${nombreMes(f.periodo)} registrada: ${$(valor)}.${deCuentas}`)
       } else if (tipo === 'proveedor' || otra) {
         const prov = otra || provSel
         if (!prov) throw new Error('Escoja el proveedor.')
         if (otra && !f.nota.trim()) throw new Error('Escriba qué se pagó por la otra empresa.')
-        const { error } = await supabase.rpc('abonar_proveedor', { p_proveedor_id: prov.id, p_valor: valor, p_cuenta_id: cuenta.id, p_fecha: fecha, p_nota: f.nota.trim(), p_usuario: usuario.nombre, p_compra_ids: null })
-        if (error) throw error
-        await onListo(otra ? `Pago por ${nombreEmpresa(otra.empresa_grupo_id)} registrado: ${$(valor)} se descuentan de la cuenta con ${otra.nombre}.` : `Pago a ${prov.nombre} registrado: ${$(valor)}.`)
+        await registrarPagoProveedor({ proveedorId: prov.id, fecha, valor, salidas, nota: f.nota.trim(), usuario: usuario.nombre })
+        await onListo(otra ? `Pago por ${nombreEmpresa(otra.empresa_grupo_id)} registrado: ${$(valor)} se descuentan de la cuenta con ${otra.nombre}.${deCuentas}` : `Pago a ${prov.nombre} registrado: ${$(valor)}.${deCuentas}`)
       } else if (tipo === 'prestamo') {
         const emp = datos.empleados.find(e => e.id === f.empleadoId)
         if (!emp) throw new Error('Escoja el empleado.')
         const cuotas = Math.max(1, parseInt(f.cuotas) || 1)
-        const { error } = await supabase.from('nomina_prestamos').insert({ empresa_id: empresaId, empleado_id: emp.id, fecha, monto: valor, num_cuotas: cuotas, valor_cuota: Math.ceil(valor / cuotas / 100) * 100, concepto: f.nota.trim() || (cuotas === 1 ? 'Anticipo' : 'Préstamo'), cuenta_id: cuenta.id, registrado_por: usuario.nombre })
-        if (error) throw error
-        const { error: e2 } = await supabase.from('movimientos_tesoreria').insert({ empresa_id: empresaId, cuenta_id: cuenta.id, fecha, tipo: 'salida', monto: valor, concepto: `Préstamo a ${emp.nombre}${f.nota.trim() ? ' - ' + f.nota.trim() : ''}`, referencia_tipo: 'prestamo_empleado', referencia_id: null })
-        if (e2) throw new Error('El préstamo quedó registrado, pero no la salida de la cuenta: ' + e2.message)
-        await onListo(`Préstamo a ${emp.nombre} registrado: ${$(valor)} en ${cuotas} ${cuotas === 1 ? 'cuota' : 'cuotas'}.`)
+        await registrarPrestamo({ empleado: emp, fecha, valor, cuotas, nota: f.nota.trim(), salidas, usuario: usuario.nombre })
+        await onListo(`Préstamo a ${emp.nombre} registrado: ${$(valor)} en ${cuotas} ${cuotas === 1 ? 'cuota' : 'cuotas'}.${deCuentas}`)
       } else if (tipo === 'traslado') {
         const dest = datos.cuentas.find(c => c.id === f.destino)
         if (!dest) throw new Error('Escoja a qué cuenta va la plata.')
@@ -399,6 +404,7 @@ function Accion({ tipo, pre = {}, cuenta, datos, fecha, usuario, nombreEmpresa, 
         {tipo === 'seguridad' && <Campo etiqueta="Número de planilla"><input value={f.planilla} onChange={set('planilla')} placeholder="Opcional" className={campo} style={campoEstilo} /></Campo>}
         {tipo !== 'cuota' && <Campo etiqueta={etiquetaNota}><input value={f.nota} onChange={set('nota')} placeholder={otra ? 'Nómina de un empleado, EPM, maíz…' : tipo === 'gasto' ? 'Factura, proveedor o detalle' : 'Opcional'} className={campo} style={campoEstilo} /></Campo>}
       </div>
+      {repartible && <CuentasPago fija cuentas={datos.cuentas} partes={partes} onPartes={setPartes} total={valor} disabled={guardando} />}
       {tipo === 'gasto' && creandoCat && <NuevaCategoria cats={datos.cats} produce={datos.produce} onCancelar={() => setCreandoCat(false)} onCreada={async (n) => { setCreandoCat(false); setF(x => ({ ...x, categoria: n })); await onRecargar() }} />}
       {tipo === 'gasto' && catSel && <span className="text-[13px]" style={{ color: C.gris }}>{catSel.tipo_costo ? `${CLASIFICACION[catSel.tipo_costo]?.nombre}: ${CLASIFICACION[catSel.tipo_costo]?.nota.toLowerCase()}` : 'Categoría sin clasificar: clasifíquela en Gastos, Categorías'}</span>}
       {tipo === 'cuota' && oblSel && <span className="text-[13px]" style={{ color: C.gris }}>Cuota de {nombreMesCorto(mesesSinPagar(oblSel, fecha)[0] || fecha.slice(0, 7))} · total {$(valor)} · solo los intereses son gasto; el capital baja la deuda a {$(Math.max(0, oblSel.saldo - num(f.capital)))}</span>}

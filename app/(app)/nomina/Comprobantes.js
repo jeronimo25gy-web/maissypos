@@ -1,4 +1,5 @@
 'use client'
+import { textoCuentas, cuentasDeRegistros } from '@/lib/cuentas-varias'
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
@@ -49,7 +50,8 @@ export default function Comprobantes({ base, periodo }) {
       supabase.from('cuentas').select('id, nombre').eq('empresa_id', id),
       supabase.from('vendedores').select('id, rutas(nombre)').eq('empresa_id', id),
     ])
-    setPagos(ps || [])
+    const de = await cuentasDeRegistros('nomina', (ps || []).map(x => x.id)).catch(() => ({}))
+    setPagos((ps || []).map(x => ({ ...x, cuentas: textoCuentas(de[x.id]) || null })))
     setEmpresa(emp)
     setCuentas(Object.fromEntries((cue || []).map(c => [c.id, c.nombre])))
     setRutas(Object.fromEntries((vend || []).map(v => [v.id, v.rutas?.nombre ? v.rutas.nombre.replace(/^RUTA\s+/i, '').replace(/\b(\w)(\w*)/g, (_, x, y) => x + y.toLowerCase()) : null])))
@@ -77,7 +79,7 @@ export default function Comprobantes({ base, periodo }) {
         </div>
         <style>{`@media print { body * { visibility: hidden } #comprobante-nomina, #comprobante-nomina * { visibility: visible } #comprobante-nomina { position: absolute; left: 0; top: 0; width: 100% !important; min-width: 0 !important; box-shadow: none !important; border-radius: 0 !important } @page { size: letter; margin: 12mm } }`}</style>
         <div className="overflow-x-auto">
-          <Hoja detallado={detallado} pago={abierto} e={e} empresa={empresa} cuenta={cuentas[abierto.cuenta_id]} ruta={rutas[e.vendedor_id]} />
+          <Hoja detallado={detallado} pago={abierto} e={e} empresa={empresa} cuenta={abierto.cuentas || cuentas[abierto.cuenta_id]} ruta={rutas[e.vendedor_id]} />
         </div>
       </div>
     )
@@ -100,7 +102,7 @@ export default function Comprobantes({ base, periodo }) {
               const e = empleado(p.empleado_id)
               return (
                 <div key={p.id} className="grid gap-2.5 items-center pt-2.5" style={{ gridTemplateColumns: 'minmax(0,1fr) auto', borderTop: i ? `1px solid ${C.linea}` : 0 }}>
-                  <span className="min-w-0"><b>{e.nombre || 'Empleado'}</b><span className="block text-[13px]" style={{ color: C.gris }}>{e.cargo || NOMBRE_TIPO[tipoEmpleado(e)]} · pagado {fechaCorta(p.fecha_pago)}{cuentas[p.cuenta_id] ? ` · ${cuentas[p.cuenta_id]}` : ''}</span></span>
+                  <span className="min-w-0"><b>{e.nombre || 'Empleado'}</b><span className="block text-[13px]" style={{ color: C.gris }}>{e.cargo || NOMBRE_TIPO[tipoEmpleado(e)]} · pagado {fechaCorta(p.fecha_pago)}{p.cuentas || cuentas[p.cuenta_id] ? ` · ${p.cuentas || cuentas[p.cuenta_id]}` : ''}</span></span>
                   <span className="flex gap-2.5 items-center"><b className="tabular-nums">{$(p.neto_a_pagar)}</b><Boton onClick={() => setAbierto(p)}>Ver</Boton></span>
                 </div>
               )

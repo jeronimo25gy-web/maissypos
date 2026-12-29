@@ -4,12 +4,14 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import InputDinero from '@/components/InputDinero'
+import CuentasPago from '@/components/CuentasPago'
+import { partesNuevas, salidasDe, pasoSalidas, enviarPago } from '@/lib/cuentas-varias'
 import { cargarPrestamos } from './datos'
 import { C, $, fechaCorta, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo } from '../gastos/ui'
 import CampoFecha from '@/components/CampoFecha'
 
 // Préstamos a empleados: cuota mensual que se descuenta en la segunda quincena.
-const vacio = () => ({ empleadoId: '', fecha: obtenerFechaActual(), monto: '', numCuotas: '1', concepto: '', cuentaId: '' })
+const vacio = () => ({ empleadoId: '', fecha: obtenerFechaActual(), monto: '', numCuotas: '1', concepto: '', partes: partesNuevas() })
 const cuotaDe = (f) => { const m = parseFloat(f.monto) || 0, k = parseInt(f.numCuotas) || 0; return m > 0 && k > 0 ? Math.ceil(m / k / 100) * 100 : 0 }
 
 export default function Prestamos({ base, usuario }) {
@@ -45,22 +47,19 @@ export default function Prestamos({ base, usuario }) {
     if (!form.empleadoId || !(monto > 0) || !(cuotas > 0)) { alert('Seleccione el empleado, el monto y el número de cuotas.'); return }
     setGuardando(true)
     const id = getEmpresaId()
-    const otra = otras.find(c => c.id === form.cuentaId)
+    const otra = otras.find(c => c.id === form.partes[0].cuentaId)
     const concepto = [form.concepto.trim(), otra && `Salió de ${otra.nombre} de ${otra.empresas?.nombre}`].filter(Boolean).join(' · ') || null
-    const { error } = await supabase.from('nomina_prestamos').insert({ empresa_id: id, empleado_id: form.empleadoId, fecha: form.fecha, monto, num_cuotas: cuotas, valor_cuota: cuotaDe(form), concepto, cuenta_id: otra ? null : form.cuentaId || null, registrado_por: usuario.nombre })
-    if (error) { alert('No se pudo registrar: ' + error.message); setGuardando(false); return }
-    if (otra) {
-      // La otra empresa pone la plata: sale de su cuenta y esta empresa le queda debiendo.
-      const fallos = []
-      const { error: e2 } = await supabase.from('movimientos_tesoreria').insert({ empresa_id: otra.empresa_id, cuenta_id: otra.id, fecha: form.fecha, tipo: 'salida', monto, concepto: `Préstamo a ${nombre(form.empleadoId)}, empleado de ${empresaNombre}: lo debe ${empresaNombre}`, referencia_tipo: 'prestamo_empleado', referencia_id: null })
-      if (e2) fallos.push('la salida de la cuenta de ' + otra.empresas?.nombre)
-      const { error: e3 } = await supabase.from('cartera_fiados').insert({ empresa_id: otra.empresa_id, nombre_cliente: empresaNombre, valor_original: monto, saldo: monto, fecha_fiado: form.fecha, estado: 'pendiente' })
-      if (e3) fallos.push('la deuda en la Cartera de ' + otra.empresas?.nombre)
-      if (fallos.length) alert(`El préstamo quedó registrado, pero falló ${fallos.join(' y ')}.`)
-    } else if (form.cuentaId) {
-      const { error: e2 } = await supabase.from('movimientos_tesoreria').insert({ empresa_id: id, cuenta_id: form.cuentaId, fecha: form.fecha, tipo: 'salida', monto, concepto: `Préstamo a ${nombre(form.empleadoId)}${form.concepto.trim() ? ' - ' + form.concepto.trim() : ''}`, referencia_tipo: 'prestamo_empleado', referencia_id: null })
-      if (e2) alert('El préstamo quedó registrado, pero no la salida de la cuenta: ' + e2.message)
-    }
+    try {
+      const salidas = salidasDe(form.partes, monto)
+      const pasos = [
+        { op: 'crear', tabla: 'nomina_prestamos', como: 'p', filas: [{ empresa_id: id, empleado_id: form.empleadoId, fecha: form.fecha, monto, num_cuotas: cuotas, valor_cuota: cuotaDe(form), concepto, cuenta_id: otra ? null : salidas[0]?.cuentaId || null, registrado_por: usuario.nombre }] },
+        pasoSalidas(salidas, { empresaId: otra ? otra.empresa_id : id, total: monto, fecha: form.fecha, tipo: 'prestamo_empleado', referencia: '{{p.id}}',
+          concepto: otra ? `Préstamo a ${nombre(form.empleadoId)}, empleado de ${empresaNombre}: lo debe ${empresaNombre}` : `Préstamo a ${nombre(form.empleadoId)}${form.concepto.trim() ? ' - ' + form.concepto.trim() : ''}` }),
+        // La otra empresa pone la plata: sale de su cuenta y esta empresa le queda debiendo.
+        otra ? { op: 'crear', tabla: 'cartera_fiados', filas: [{ empresa_id: otra.empresa_id, nombre_cliente: empresaNombre, valor_original: monto, saldo: monto, fecha_fiado: form.fecha, estado: 'pendiente' }] } : null,
+      ]
+      await enviarPago({ tipo: 'prestamo_empleado', usuario: usuario.nombre, datos: pasos, armar: () => pasos })
+    } catch (e) { alert(e.message); setGuardando(false); return }
     setGuardando(false); setForm(null); cargar()
   }
 
@@ -99,15 +98,10 @@ export default function Prestamos({ base, usuario }) {
             <Campo etiqueta="Monto"><InputDinero value={form.monto} onChange={e => setForm({ ...form, monto: e.target.value })} placeholder="$" className={campo} style={campoEstilo} /></Campo>
             <Campo etiqueta="Número de cuotas (meses)"><input inputMode="numeric" value={form.numCuotas} onChange={e => setForm({ ...form, numCuotas: e.target.value.replace(/\D/g, '') })} className={campo} style={campoEstilo} /></Campo>
             <Campo etiqueta="Concepto"><input value={form.concepto} onChange={e => setForm({ ...form, concepto: e.target.value })} placeholder="Calamidad doméstica" className={campo} style={campoEstilo} /></Campo>
-            <Campo etiqueta="Sale de la cuenta">
-              <select value={form.cuentaId} onChange={e => setForm({ ...form, cuentaId: e.target.value })} className={campo} style={campoEstilo}>
-                <option value="">Sin registrar en una cuenta</option>
-                {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-                {otras.length > 0 && <optgroup label="De otra empresa (queda debiendo)">{otras.map(c => <option key={c.id} value={c.id}>{c.nombre} · {c.empresas?.nombre}</option>)}</optgroup>}
-              </select>
-            </Campo>
           </div>
-          {otras.some(c => c.id === form.cuentaId) && <Nota>La plata sale de {otras.find(c => c.id === form.cuentaId)?.empresas?.nombre}: en su Cartera queda {empresaNombre} debiendo {form.monto ? $(parseFloat(form.monto) || 0) : 'el monto'}.</Nota>}
+          <CuentasPago cuentas={cuentas} partes={form.partes} onPartes={partes => setForm({ ...form, partes })} total={parseFloat(form.monto) || 0} vacio="Sin registrar en una cuenta" disabled={guardando}
+            extras={otras.map(c => ({ id: c.id, nombre: `${c.nombre} · ${c.empresas?.nombre} (queda debiendo)` }))} />
+          {otras.some(c => c.id === form.partes[0].cuentaId) && <Nota>La plata sale de {otras.find(c => c.id === form.partes[0].cuentaId)?.empresas?.nombre}: en su Cartera queda {empresaNombre} debiendo {form.monto ? $(parseFloat(form.monto) || 0) : 'el monto'}.</Nota>}
           {cuotaDe(form) > 0 && <Nota>Cuota mensual: <b style={{ color: C.tinta }}>{$(cuotaDe(form))}</b>, descontada en la segunda quincena de cada mes.</Nota>}
           <div className="flex gap-2 justify-end"><Boton onClick={() => setForm(null)}>Cancelar</Boton><Boton tono="rojo" onClick={guardar} disabled={guardando}>{guardando ? 'Registrando…' : 'Registrar préstamo'}</Boton></div>
         </Tarjeta>

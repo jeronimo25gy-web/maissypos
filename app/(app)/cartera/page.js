@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { useDestino, mostrarFila } from '@/lib/destino'
 import { supabase } from '@/lib/supabase'
@@ -8,6 +8,7 @@ import { puedeVerModulo } from '@/lib/permisos'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { detectorInterno } from '@/lib/inicio-datos'
 import { invalidarPendientes } from '@/lib/pendientes'
+import { enviarSeguro } from '@/lib/enviar-seguro'
 import { PageHeader } from '@/components/ui'
 import { COLORES } from '@/components/Graficas'
 import TransferenciasPorVerificar from '@/components/TransferenciasPorVerificar'
@@ -110,6 +111,7 @@ export default function Cartera() {
   // Abono por transferencia que todavía no se ve en el banco: queda por verificar.
   const [abonoPorVerificar, setAbonoPorVerificar] = useState(false)
   const [notaAbono, setNotaAbono] = useState('')
+  const envioAbono = useRef(null) // abono que se quedó sin respuesta: se repite el mismo envío
   const [verAbonos, setVerAbonos] = useState(null)
   const [abonosPorFiado, setAbonosPorFiado] = useState({})
   const [transfPendientes, setTransfPendientes] = useState(0)
@@ -280,7 +282,7 @@ export default function Cartera() {
   const abrirAbono = async (key, items, total) => {
     setLigando(null)
     setAbonando({ key, items, total })
-    setValorAbono(items.length > 1 ? String(total) : '')
+    setValorAbono('')
     setNotaAbono('')
     setAbonoPorVerificar(false)
     if (cuentas.length === 0) {
@@ -291,34 +293,52 @@ export default function Cartera() {
     }
   }
 
-  // Abono a un credito (parcial o todo el saldo). Con varias facturas del
-  // mismo cliente ("Pagar todo") se salda cada una completa. La funcion de la
-  // base guarda el abono en el historial, baja el saldo y entra la plata a la
-  // cuenta, todo junto.
+  // Cómo se reparte un abono entre los créditos: primero los más antiguos
+  // (mismo orden que abonar_creditos en la base, 0200).
+  const repartoAbono = (items, valor) => {
+    let queda = valor, pagados = 0, parcial = null
+    const orden = [...items].sort((a, b) => (a.fecha_fiado || '').localeCompare(b.fecha_fiado || '') || (a.created_at || '').localeCompare(b.created_at || '') || a.id.localeCompare(b.id))
+    for (const f of orden) {
+      if (queda <= 0) break
+      if (queda >= f.saldo) pagados++
+      else parcial = { fecha: f.fecha_fiado, valor: queda }
+      queda -= f.saldo
+    }
+    return { pagados, parcial }
+  }
+
+  // Abono a un crédito o a todos los del cliente, por cualquier valor hasta lo
+  // que debe. Un solo envío: baja los saldos, guarda el historial y entra la
+  // plata a la cuenta, todo o nada.
   const registrarAbono = async () => {
     const { key, items, total } = abonando
     const valor = parseFloat(valorAbono) || 0
-    if (valor <= 0) { alert('Escribe cuánto abona'); return }
-    if (valor > total) { alert(`El abono no puede ser mayor que lo que debe (${pesos(total)})`); return }
+    if (valor <= 0) { alert('Escriba el valor del abono.'); return }
+    if (valor > total) { alert(`El abono no puede ser mayor que lo que debe (${pesos(total)}).`); return }
     const cuentaSel = cuentas.find(c => c.id === cuentaAbono)
     const porVerificar = abonoPorVerificar && cuentaSel?.tipo !== 'efectivo'
-    if (!cuentaAbono) { alert('Seleccione la cuenta de ingreso'); return }
-    if (items.length > 1 && valor !== total) { alert('Para varias facturas juntas se paga el total. Para abonar una parte, hazlo factura por factura.'); return }
+    if (!cuentaAbono) { alert('Seleccione la cuenta de ingreso.'); return }
+    const datos = { p_ids: items.map(f => f.id), p_valor: valor, p_cuenta_id: cuentaAbono, p_fecha: obtenerFechaActual(), p_nota: notaAbono, p_usuario: usuario?.nombre || null, p_por_verificar: porVerificar }
+    const firma = JSON.stringify(datos)
     setMarcandoId(key)
-    const errores = []
-    for (const f of items) {
-      const { error } = await supabase.rpc(porVerificar ? 'abonar_cartera_por_verificar' : 'abonar_cartera', {
-        p_cartera_id: f.id,
-        p_valor: items.length > 1 ? f.saldo : valor,
-        p_cuenta_id: cuentaAbono,
-        p_fecha: obtenerFechaActual(),
-        p_nota: notaAbono,
-        p_usuario: usuario?.nombre || null,
-      })
-      if (error) errores.push(error.message)
+    const previo = envioAbono.current
+    if (previo && previo.firma !== firma) {
+      // Cambiaron los datos: primero se averigua si el envío anterior entró.
+      const { data, error } = await supabase.from('operaciones').select('id').eq('id', previo.id).maybeSingle()
+      if (error) { setMarcandoId(null); alert('Sin conexión: falta confirmar si el abono anterior quedó registrado. Intente de nuevo cuando vuelva la señal.'); return }
+      envioAbono.current = null
+      if (data) {
+        setMarcandoId(null); setAbonando(null); setAbonosPorFiado({}); invalidarPendientes(); await cargarFiados()
+        alert('El abono anterior, el que se quedó sin respuesta, sí había quedado registrado. Revise el saldo antes de registrar otro.')
+        return
+      }
     }
+    if (!envioAbono.current) envioAbono.current = { id: crypto.randomUUID(), firma }
+    const { error, corte } = await enviarSeguro(() => supabase.rpc('abonar_creditos', { p_id: envioAbono.current.id, ...datos }))
     setMarcandoId(null)
-    if (errores.length > 0) alert('Error: ' + errores.join('\n'))
+    if (corte) { alert('Sin conexión: no hay respuesta de que el abono haya quedado registrado. No cierre esta pantalla y tóquelo de nuevo cuando vuelva la señal. Si ya había entrado, no se duplica.'); return }
+    envioAbono.current = null
+    if (error) { alert('No se guardó nada: ' + error.message); return }
     setAbonando(null)
     setAbonosPorFiado({})
     invalidarPendientes()
@@ -517,13 +537,11 @@ export default function Cartera() {
     <div className="rounded-2xl p-3 flex flex-col gap-2" style={{ background: C.fondo }}>
       <div className="flex gap-2 items-end">
         <label className="flex-1 min-w-0 text-[12.5px] font-bold" style={{ color: C.gris }}>
-          {abonando.items.length > 1 ? `Pago total de ${plural(abonando.items.length, 'crédito', 'créditos')}` : 'Valor del abono'}
-          <InputDinero value={valorAbono} onChange={e => setValorAbono(e.target.value)} placeholder="0" disabled={abonando.items.length > 1}
+          {abonando.items.length > 1 ? `Abono a ${plural(abonando.items.length, 'crédito', 'créditos')} por ${pesos(abonando.total)}` : 'Valor del abono'}
+          <InputDinero value={valorAbono} onChange={e => setValorAbono(e.target.value)} placeholder="0"
             className={input + ' font-bold mt-1'} style={{ borderColor: C.linea, color: C.tinta }} />
         </label>
-        {abonando.items.length === 1 && (
-          <button type="button" onClick={() => setValorAbono(String(abonando.total))} className="shrink-0 bg-white px-4 min-h-[44px] rounded-xl text-sm font-bold">Todo</button>
-        )}
+        <button type="button" onClick={() => setValorAbono(String(abonando.total))} className="shrink-0 bg-white px-4 min-h-[44px] rounded-xl text-sm font-bold">Todo</button>
       </div>
       <label className="text-[12.5px] font-bold" style={{ color: C.gris }}>A qué cuenta entra
         <select value={cuentaAbono} onChange={e => setCuentaAbono(e.target.value)} className={input + ' mt-1'} style={{ borderColor: C.linea, color: C.tinta }}>
@@ -544,7 +562,10 @@ export default function Cartera() {
       )}
       <input type="text" value={notaAbono} onChange={e => setNotaAbono(e.target.value)} placeholder="Nota (opcional)" className={input} style={{ borderColor: C.linea, color: C.tinta }} />
       {parseFloat(valorAbono) > 0 && parseFloat(valorAbono) <= abonando.total && (
-        <p className="text-[13px]" style={{ color: C.gris }}>{parseFloat(valorAbono) >= abonando.total ? 'Queda pagado.' : `Queda debiendo ${pesos(abonando.total - parseFloat(valorAbono))}.`}</p>
+        <p className="text-[13px]" style={{ color: C.gris }}>{abonando.items.length > 1 && parseFloat(valorAbono) < abonando.total && (() => {
+          const { pagados, parcial } = repartoAbono(abonando.items, parseFloat(valorAbono))
+          return [pagados > 0 && `Paga ${pagados === 1 ? 'el crédito más antiguo' : `los ${pagados} créditos más antiguos`}`, parcial && `${pagados > 0 ? 'abona' : 'Abona'} ${pesos(parcial.valor)} al del ${fechaCorta(parcial.fecha)}`].filter(Boolean).join(' y ') + '. '
+        })()}{parseFloat(valorAbono) >= abonando.total ? 'Queda pagado.' : `Queda debiendo ${pesos(abonando.total - parseFloat(valorAbono))}.`}</p>
       )}
       <div className="flex gap-2">
         <button onClick={() => setAbonando(null)} className="flex-1 bg-white min-h-[44px] rounded-xl text-sm font-bold">Cancelar</button>
@@ -714,7 +735,7 @@ export default function Cartera() {
 
         {!pagado && (
           <div className="flex flex-wrap gap-2">
-            {g.items.length > 1 && <button onClick={() => abrirAbono(g.key, g.items, g.total)} disabled={marcandoId === g.key} className="px-3 min-h-[38px] rounded-lg text-[13px] font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>Pagar todo</button>}
+            {g.items.length > 1 && <button onClick={() => abrirAbono(g.key, g.items, g.total)} disabled={marcandoId === g.key} className="px-3 min-h-[38px] rounded-lg text-[13px] font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>Abonar</button>}
             {g.items.length === 1 && <button onClick={() => abrirAbono(g.items[0].id, g.items, g.total)} disabled={marcandoId === g.items[0].id} className="px-3 min-h-[38px] rounded-lg text-[13px] font-bold text-white disabled:opacity-50" style={{ background: 'var(--primario)' }}>Abonar</button>}
             <button onClick={() => enviarEstado(g)} className="px-3 min-h-[38px] rounded-lg text-[13px] font-bold" style={{ background: C.fondo }}>
               {soloDigitos(g.cliente?.telefono).length >= 10 ? 'Estado de cuenta por WhatsApp' : 'Copiar estado de cuenta'}

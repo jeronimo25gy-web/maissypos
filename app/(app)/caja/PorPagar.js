@@ -5,7 +5,9 @@ import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
 import { puedeAnular } from '@/lib/permisos'
 import { nombreMes, anularSeguridadSocial, corregirSeguridadSocial } from '@/lib/salidas'
+import { partesDe, salidasDe, textoCuentas } from '@/lib/cuentas-varias'
 import InputDinero from '@/components/InputDinero'
+import CuentasPago from '@/components/CuentasPago'
 import { C, $, titulo, fechaCorta, Boton, campo, campoEstilo, Campo, Segmento } from '../gastos/ui'
 import { NuevaCategoria } from '../gastos/Categorias'
 
@@ -29,7 +31,7 @@ export default function PorPagar({ salidas, datos, usuario, onPagar, onCambio })
 
   const anularPila = async (item) => {
     const pagos = salidas.pila.pagos.filter(x => x.periodo === item.ref.periodo)
-    if (!pagos.length || !confirm(`¿Anular la seguridad social de ${nombreMes(item.ref.periodo)} (${$(item.valor)})? La plata vuelve a la cuenta de donde salió.`)) return
+    if (!pagos.length || !confirm(`¿Anular la seguridad social de ${nombreMes(item.ref.periodo)} (${$(item.valor)})? La plata vuelve a ${pagos.some(x => x.cuentas?.length > 1) ? 'las cuentas' : 'la cuenta'} de donde salió.`)) return
     setOcupado(true)
     try { for (const x of pagos) await anularSeguridadSocial(x.id, usuario.nombre) } catch (e) { alert(e.message) }
     setOcupado(false)
@@ -37,7 +39,7 @@ export default function PorPagar({ salidas, datos, usuario, onPagar, onCambio })
   }
 
   const fila = (i, n, enRojo) => i.tipo === 'pila' && i.ref?.calculo
-    ? <div key={i.id} className="flex flex-col"><Fila i={i} primera={n === 0} enRojo={enRojo} usuario={usuario} ocupado={ocupado} onPagar={onPagar} onAnular={anularPila} /><CalculoPila i={i} usuario={usuario} onCambio={onCambio} /></div>
+    ? <div key={i.id} className="flex flex-col"><Fila i={i} primera={n === 0} enRojo={enRojo} usuario={usuario} ocupado={ocupado} onPagar={onPagar} onAnular={anularPila} /><CalculoPila i={i} cuentas={datos.cuentas} usuario={usuario} onCambio={onCambio} /></div>
     : <Fila key={i.id} i={i} primera={n === 0} enRojo={enRojo} usuario={usuario} ocupado={ocupado} onPagar={onPagar} onAnular={anularPila} />
 
   return (
@@ -187,9 +189,9 @@ function Programar({ datos, onListo, onRecargar }) {
 // aporte. Si ya se registró la planilla, la diferencia con el cálculo y, para
 // Gerencia, corregir el valor registrado.
 const pct = (v) => String(v).replace('.', ',') + '%'
-function CalculoPila({ i, usuario, onCambio }) {
+function CalculoPila({ i, cuentas, usuario, onCambio }) {
   const [abierto, setAbierto] = useState(false)
-  const [corrigiendo, setCorrigiendo] = useState(null) // { id, valor, motivo }
+  const [corrigiendo, setCorrigiendo] = useState(null) // { id, valor, motivo, partes }
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
   const c = i.ref.calculo
@@ -204,7 +206,7 @@ function CalculoPila({ i, usuario, onCambio }) {
     if (!(valor > 0)) { setError('Escriba el valor real de la planilla.'); return }
     if (!corrigiendo.motivo.trim()) { setError('Escriba por qué se corrige.'); return }
     setGuardando(true); setError('')
-    try { await corregirSeguridadSocial(corrigiendo.id, valor, corrigiendo.motivo.trim(), usuario.nombre); setCorrigiendo(null); onCambio() } catch (e) { setError(e.message) }
+    try { await corregirSeguridadSocial(corrigiendo.id, valor, corrigiendo.motivo.trim(), usuario.nombre, salidasDe(corrigiendo.partes, valor)); setCorrigiendo(null); onCambio() } catch (e) { setError(e.message) }
     setGuardando(false)
   }
 
@@ -234,8 +236,8 @@ function CalculoPila({ i, usuario, onCambio }) {
               {planillas.map(x => (
                 <div key={x.id} className="flex flex-col gap-2" style={{ borderTop: `1px solid ${C.linea}`, paddingTop: 6 }}>
                   <span className="flex flex-wrap justify-between items-center gap-2 text-[12.5px]" style={{ color: C.gris }}>
-                    <span>{fechaCorta(x.fecha)}{x.planilla ? ` · Planilla ${x.planilla}` : ''} · {x.registrado_por} · <b className="tabular-nums" style={{ color: C.tinta }}>{$(x.valor)}</b></span>
-                    {puedeAnular(usuario) && corrigiendo?.id !== x.id && <button type="button" onClick={() => { setCorrigiendo({ id: x.id, valor: String(x.valor), motivo: '' }); setError('') }} className="font-bold underline" style={{ color: C.tinta }}>Corregir valor</button>}
+                    <span>{fechaCorta(x.fecha)}{x.planilla ? ` · Planilla ${x.planilla}` : ''} · {x.registrado_por} · <b className="tabular-nums" style={{ color: C.tinta }}>{$(x.valor)}</b>{x.cuentas?.length ? <span className="block">Salió de {textoCuentas(x.cuentas, cuentas)}</span> : null}</span>
+                    {puedeAnular(usuario) && corrigiendo?.id !== x.id && <button type="button" onClick={() => { setCorrigiendo({ id: x.id, valor: String(x.valor), motivo: '', partes: partesDe(x.cuentas, x.cuenta_id || '') }); setError('') }} className="font-bold underline" style={{ color: C.tinta }}>Corregir</button>}
                   </span>
                   {corrigiendo?.id === x.id && (
                     <div className="flex flex-col gap-2">
@@ -243,12 +245,13 @@ function CalculoPila({ i, usuario, onCambio }) {
                         <Campo etiqueta="Valor real de la planilla"><InputDinero value={corrigiendo.valor} onChange={e => setCorrigiendo({ ...corrigiendo, valor: e.target.value })} placeholder="$" className={campo} style={campoEstilo} /></Campo>
                         <Campo etiqueta="Motivo"><input value={corrigiendo.motivo} onChange={e => setCorrigiendo({ ...corrigiendo, motivo: e.target.value })} placeholder="Obligatorio" className={campo} style={campoEstilo} /></Campo>
                       </div>
+                      <CuentasPago cuentas={cuentas} partes={corrigiendo.partes} onPartes={partes => setCorrigiendo({ ...corrigiendo, partes })} total={parseFloat(corrigiendo.valor) || 0} vacio="Sin registrar en una cuenta" etiqueta="Salió de la cuenta" disabled={guardando} />
                       {error && <span className="text-[13px] font-bold" style={{ color: C.rojo }}>{error}</span>}
                       <div className="flex gap-2">
                         <Boton onClick={() => setCorrigiendo(null)}>Cancelar</Boton>
                         <Boton tono="tinta" disabled={guardando} onClick={guardar}>{guardando ? 'Guardando…' : 'Guardar corrección'}</Boton>
                       </div>
-                      <span className="text-[12.5px]" style={{ color: C.gris }}>Cambia también la salida de la cuenta. Queda en el historial de correcciones.</span>
+                      <span className="text-[12.5px]" style={{ color: C.gris }}>Cambia también lo que salió de cada cuenta. Queda en el historial de correcciones.</span>
                     </div>
                   )}
                 </div>

@@ -6,10 +6,12 @@ import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { nombreQuincena, nombreMesQ, textoRango, esCalendario, obligaciones, cargarAdelantos, NOMBRE_TIPO, tipoEmpleado, guardarParametrosParte, rangoQuincena } from '@/lib/nomina'
 import CampoFecha from '@/components/CampoFecha'
 import InputDinero from '@/components/InputDinero'
+import CuentasPago from '@/components/CuentasPago'
+import { partesNuevas, salidasDe, repartirEn, textoCuentas, pasoSalidas, enviarPago } from '@/lib/cuentas-varias'
 import { cargarDescuentos, cargarComisionPorRuta, cargarPrestamos, liquidar, rangoTodos, cargarAFavor, cargarAplazados, claveDescuento, siguienteQuincena, nombreQCorto, agruparConceptos, cargarPrimas, saldoPrima } from './datos'
 import AgregarEnNomina from './AgregarEnNomina'
 import { puedeAnular } from '@/lib/permisos'
-import { C, $, fechaCorta, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Segmento, Tabla, td, Aviso } from '../gastos/ui'
+import { C, $, fechaCorta, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo, Segmento, Tabla, td, Aviso } from '../gastos/ui'
 
 // Liquidación de la quincena: salario, auxilio, horas extra y recargos,
 // comisiones (segunda quincena), deducciones de ley y de la operación, y pago
@@ -23,7 +25,9 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const [d, setD] = useState(null)
   const [cuotas, setCuotas] = useState({})
   const [primaValores, setPrimaValores] = useState({}) // empleado -> { 'año-sem': valor } prima incluida en la nómina
-  const [cuentaId, setCuentaId] = useState('')
+  // De qué cuentas sale la nómina de todos y, si alguien se paga distinto, la suya.
+  const [partes, setPartes] = useState(() => partesNuevas())
+  const [partesEmpleado, setPartesEmpleado] = useState({})
   // Fecha de pago: la nómina del 30 se registra muchas veces el 1 (1 dic: toda
   // la de noviembre quedó en diciembre). Por defecto, el fin de la quincena si ya pasó.
   const [fechaPago, setFechaPago] = useState('')
@@ -63,7 +67,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
     // Pagos de esta quincena; un pago mensual anterior cubre las dos.
     const pagado = {}
     ;(pagos || []).forEach(x => { if (x.quincena === q || x.quincena == null) pagado[x.empleado_id] = x })
-    if (otraQuincena) { setCuotas({}); setPrimaValores({}) }
+    if (otraQuincena) { setCuotas({}); setPrimaValores({}); setPartes(x => x.length > 1 ? partesNuevas() : x); setPartesEmpleado({}) }
     cargadaPara.current = `${mes}-${q}`
     setD({ pagado, novedades: novedades || [], incapacidades: incapacidades || [], prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem, adelantos })
   }, [mes, q, empleados]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -90,70 +94,69 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const fechaPorDefecto = fPago < hoy ? fPago : hoy
   const fechaUsar = fechaPago && fechaPago <= hoy ? fechaPago : fechaPorDefecto
 
-  const pagar = async (e, l, silencioso) => {
-    if (!cuentaId) { alert('Seleccione la cuenta desde la que se paga la nómina.'); return false }
-    if (l.neto < 0) { alert(`El neto de ${e.nombre} da negativo (${$(l.neto)}). Ajuste la cuota del préstamo o los descuentos.`); return false }
-    if (!silencioso && !confirm(`¿Pagar la nómina de ${e.nombre} (${textoRango(l.desde, l.hasta)}) por ${$(l.neto)} con fecha ${fechaCorta(fechaUsar)}?`)) return false
-    setPagando(e.id)
-    const empresaId = getEmpresaId()
-    const fecha = fechaUsar
+  const partesPara = (e) => partesEmpleado[e.id] || partesNuevas(partes.length === 1 ? partes[0].cuentaId : '')
+  const totalPendiente = pendientes.reduce((s, f) => s + f.l.neto, 0)
+
+  // Todo lo que deja el pago de un empleado: el registro, la prima y las cuotas
+  // que van en él, lo descontado, lo que se le debía y la salida de cada cuenta.
+  const pasosPago = (e, l, salidas, k) => {
+    const empresaId = getEmpresaId(), fecha = fechaUsar, id = `{{${k}.id}}`
+    const cambio = `Los datos de ${e.nombre} cambiaron mientras se pagaba. Actualice la pantalla y revise.`
+    const marcar = (tabla, ids, de, valores) => ids.map(x => ({ op: 'cambiar', tabla, donde: { id: x, ...de }, valores: { ...valores, nomina_pago_id: id }, minimo: 1, aviso: cambio }))
     const prestamosAplicados = l.prestamos.filter(x => x.cuota > 0).map(x => ({ prestamo_id: x.id, concepto: x.concepto || 'Préstamo', cuota: x.cuota, numero: x.numeroCuota, num_cuotas: x.num_cuotas, saldo_despues: Math.max(0, x.saldo - x.cuota) }))
-    const { data: pago, error } = await supabase.from('nomina_pagos').insert({
-      empresa_id: empresaId, empleado_id: e.id, periodo: mes, quincena: q,
-      salario_base: l.salario, auxilio_transporte: l.auxilio, horas_extra: l.horas, incapacidad: l.incapacidad, incapacidad_recobro: l.recobro,
-      deduccion_salud: l.salud, deduccion_pension: l.pension, total_descuentos: l.otrosDescuentos,
-      total_bonificaciones: l.bonificaciones, total_a_favor: l.aFavor, comision: l.comision, neto_a_pagar: l.neto,
-      detalle_descuentos: l.deducciones.filter(x => !x.aporte).map(x => ({ tipo: x.concepto, fecha, valor: x.valor })),
-      detalle: { devengos: l.devengos, deducciones: l.deducciones.map(({ concepto, valor }) => ({ concepto, valor })), prestamos: prestamosAplicados, tramos: l.tramos.filter(t => t.recobro > 0).map(t => ({ id: t.id, recobro: t.recobro })), total_devengado: l.totalDevengado, total_deducciones: l.totalDeducciones, dias: l.dias, desde: l.desde, hasta: l.hasta },
-      cuenta_id: cuentaId, fecha_pago: `${fecha}T12:00:00-05:00`,
-    }).select().single()
-    if (error) { alert('No se pudo registrar el pago: ' + error.message); setPagando(null); return false }
-    const fallos = []
-    // Prima pagada con la nómina: queda como abono en Primas, ligado a este pago.
-    for (const x of l.primas || []) {
-      const { error: epr } = await supabase.from('nomina_primas').insert({
+    const recobros = {}
+    l.tramos.filter(t => t.recobro > 0).forEach(t => { recobros[t.id] = (recobros[t.id] || 0) + t.recobro })
+    return [
+      { op: 'crear', tabla: 'nomina_pagos', como: k, filas: [{
+        empresa_id: empresaId, empleado_id: e.id, periodo: mes, quincena: q,
+        salario_base: l.salario, auxilio_transporte: l.auxilio, horas_extra: l.horas, incapacidad: l.incapacidad, incapacidad_recobro: l.recobro,
+        deduccion_salud: l.salud, deduccion_pension: l.pension, total_descuentos: l.otrosDescuentos,
+        total_bonificaciones: l.bonificaciones, total_a_favor: l.aFavor, comision: l.comision, neto_a_pagar: l.neto,
+        detalle_descuentos: l.deducciones.filter(x => !x.aporte).map(x => ({ tipo: x.concepto, fecha, valor: x.valor })),
+        detalle: { devengos: l.devengos, deducciones: l.deducciones.map(({ concepto, valor }) => ({ concepto, valor })), prestamos: prestamosAplicados, tramos: l.tramos.filter(t => t.recobro > 0).map(t => ({ id: t.id, recobro: t.recobro })), total_devengado: l.totalDevengado, total_deducciones: l.totalDeducciones, dias: l.dias, desde: l.desde, hasta: l.hasta },
+        cuenta_id: salidas[0]?.cuentaId || null, fecha_pago: `${fecha}T12:00:00-05:00`,
+      }] },
+      // Prima pagada con la nómina: queda como abono en Primas, ligado a este pago.
+      { op: 'crear', tabla: 'nomina_primas', filas: (l.primas || []).map(x => ({
         empresa_id: empresaId, empleado_id: e.id, anio: x.anio, semestre: x.semestre, desde: x.desde, hasta: x.fin, dias: x.dias, base_mensual: x.base, valor: x.valor,
-        cuenta_id: cuentaId, fecha, registrado_por: usuario.nombre, nomina_pago_id: pago.id,
-      })
-      if (epr) fallos.push('abono de la prima')
-    }
-    for (const x of prestamosAplicados) {
-      const { error: ea } = await supabase.from('nomina_prestamos_abonos').insert({ empresa_id: empresaId, prestamo_id: x.prestamo_id, periodo: mes, fecha, valor: x.cuota, origen: 'nomina', nomina_pago_id: pago.id, registrado_por: usuario.nombre })
-      if (ea) fallos.push('abono de préstamo')
-      else if (x.saldo_despues <= 0.5) await supabase.from('nomina_prestamos').update({ estado: 'pagado' }).eq('id', x.prestamo_id)
-    }
-    // Lo que debe devolver la EPS o ARL queda por cobrar en cada incapacidad.
-    for (const t of l.tramos.filter(x => x.recobro > 0)) {
-      const inc = d.incapacidades.find(x => x.id === t.id)
-      const { error: ei } = await supabase.from('nomina_incapacidades').update({ valor_recobro: Number(inc?.valor_recobro || 0) + t.recobro }).eq('id', t.id)
-      if (ei) fallos.push('saldo por cobrar de la incapacidad')
-    }
-    const favor = l.devengos.filter(x => x.aFavorId).map(x => x.aFavorId)
-    if (favor.length) {
-      const { error: ef } = await supabase.from('nomina_a_favor').update({ estado: 'pagado', nomina_pago_id: pago.id }).in('id', favor).eq('estado', 'pendiente')
-      if (ef) fallos.push('propinas y sobrantes pagados')
-    }
-    const transf = l.deducciones.filter(x => x.transferenciaId).map(x => x.transferenciaId)
-    if (transf.length) {
-      const { error: et } = await supabase.from('transferencias_ruta').update({ estado: 'descontada', nomina_pago_id: pago.id }).in('id', transf).eq('estado', 'cargada')
-      if (et) fallos.push('transferencias descontadas')
-    }
-    const cargos = l.deducciones.filter(x => x.cargoId).map(x => x.cargoId)
-    if (cargos.length) {
-      const { error: ec } = await supabase.from('cargos_empleado').update({ estado: 'descontado', nomina_pago_id: pago.id }).in('id', cargos).eq('estado', 'cargado')
-      if (ec) fallos.push('cargos al empleado descontados')
-    }
-    const aplazados = l.deducciones.filter(x => x.aplazadoId).map(x => x.aplazadoId)
-    if (aplazados.length) {
-      const { error: ep } = await supabase.from('nomina_aplazados').update({ nomina_pago_id: pago.id }).in('id', aplazados)
-      if (ep) fallos.push('descuentos que venían de otra quincena')
-    }
-    const { error: em } = await supabase.from('movimientos_tesoreria').insert({ empresa_id: empresaId, cuenta_id: cuentaId, fecha, tipo: 'salida', monto: l.neto, concepto: `Nómina ${textoRango(l.desde, l.hasta)}${l.prima ? ' y prima' : ''} - ${e.nombre}`, referencia_tipo: 'nomina', referencia_id: pago.id })
-    if (em) fallos.push('salida de la cuenta')
-    if (fallos.length) alert(`El pago de ${e.nombre} quedó registrado, pero falló: ${fallos.join(', ')}.`)
-    setPagando(null)
-    return true
+        cuenta_id: salidas[0]?.cuentaId || null, fecha, registrado_por: usuario.nombre, nomina_pago_id: id,
+      })) },
+      { op: 'crear', tabla: 'nomina_prestamos_abonos', filas: prestamosAplicados.map(x => ({ empresa_id: empresaId, prestamo_id: x.prestamo_id, periodo: mes, fecha, valor: x.cuota, origen: 'nomina', nomina_pago_id: id, registrado_por: usuario.nombre })) },
+      ...prestamosAplicados.filter(x => x.saldo_despues <= 0.5).map(x => ({ op: 'cambiar', tabla: 'nomina_prestamos', donde: { id: x.prestamo_id, estado: 'activo' }, valores: { estado: 'pagado' }, minimo: 1, aviso: cambio })),
+      // Lo que debe devolver la EPS o ARL queda por cobrar en cada incapacidad.
+      ...Object.entries(recobros).map(([inc, valor]) => {
+        const antes = d.incapacidades.find(x => x.id === inc)?.valor_recobro ?? null
+        return { op: 'cambiar', tabla: 'nomina_incapacidades', donde: { id: inc, valor_recobro: antes }, valores: { valor_recobro: Number(antes || 0) + valor }, minimo: 1, aviso: cambio }
+      }),
+      ...marcar('nomina_a_favor', l.devengos.filter(x => x.aFavorId).map(x => x.aFavorId), { estado: 'pendiente' }, { estado: 'pagado' }),
+      ...marcar('transferencias_ruta', l.deducciones.filter(x => x.transferenciaId).map(x => x.transferenciaId), { estado: 'cargada' }, { estado: 'descontada' }),
+      ...marcar('cargos_empleado', l.deducciones.filter(x => x.cargoId).map(x => x.cargoId), { estado: 'cargado' }, { estado: 'descontado' }),
+      ...marcar('nomina_aplazados', l.deducciones.filter(x => x.aplazadoId).map(x => x.aplazadoId), {}, {}),
+      pasoSalidas(salidas, { total: l.neto, fecha, concepto: `Nómina ${textoRango(l.desde, l.hasta)}${l.prima ? ' y prima' : ''} - ${e.nombre}`, tipo: 'nomina', referencia: id }),
+    ].filter(Boolean)
   }
+
+  // Paga a uno o a todos en un solo envío: quedan todos pagados o ninguno. Con
+  // varias cuentas, cada empleado sale de la primera que alcance y sigue con la otra.
+  const pagarLista = async (lista, suyas, texto) => {
+    const negativo = lista.find(f => f.l.neto < 0)
+    if (negativo) { alert(`El neto de ${negativo.e.nombre} da negativo (${$(negativo.l.neto)}). Ajuste la cuota del préstamo o los descuentos.`); return }
+    const total = lista.reduce((s, f) => s + f.l.neto, 0)
+    try {
+      const salidas = salidasDe(suyas, total)
+      if (!salidas.length) throw new Error('Seleccione la cuenta desde la que se paga la nómina.')
+      if (!confirm(`¿Pagar ${texto} por ${$(total)} con fecha ${fechaCorta(fechaUsar)}?${salidas.length > 1 ? ` Sale de ${textoCuentas(salidas, cuentas)}.` : ''}`)) return
+      const reparto = repartirEn(salidas, lista.map(f => f.l.neto))
+      const pasos = lista.flatMap((f, i) => pasosPago(f.e, f.l, reparto[i], `p${i}`))
+      setPagando(lista.length > 1 ? 'todos' : lista[0].e.id)
+      await enviarPago({ tipo: 'nomina', usuario: usuario.nombre, datos: pasos, armar: () => pasos })
+      setPartes(x => x.length > 1 ? partesNuevas() : x); setPartesEmpleado({})
+      cargar()
+    } catch (err) { alert(err.message) }
+    setPagando(null)
+  }
+  const pagar = (e, l) => pagarLista([{ e, l }], partesPara(e), `la nómina de ${e.nombre} (${textoRango(l.desde, l.hasta)})`)
+  const pagarTodos = () => pagarLista(pendientes, partes, `la nómina de ${pendientes.length === 1 ? pendientes[0].e.nombre : `${pendientes.length} empleados`} (${nombreMesQ(mes, q).toLowerCase()})`)
   // Pasa un descuento de la operación a la quincena siguiente, o lo devuelve.
   const sig = siguienteQuincena(mes, q)
   const [moviendo, setMoviendo] = useState(null)
@@ -200,14 +203,6 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
     if (error) { alert(`No se pudo registrar el sobrante${nombre ? ' de ' + nombre : ''}: ` + error.message); return }
     cargar()
   }
-  const pagarTodos = async () => {
-    if (!cuentaId) { alert('Seleccione la cuenta desde la que se paga la nómina.'); return }
-    const total = pendientes.reduce((s, f) => s + f.l.neto, 0)
-    if (!confirm(`¿Pagar la nómina de ${pendientes.length} empleados (${nombreMesQ(mes, q).toLowerCase()}) por ${$(total)} con fecha ${fechaCorta(fechaUsar)}?`)) return
-    for (const f of pendientes) { const ok = await pagar(f.e, f.l, true); if (!ok) break }
-    cargar()
-  }
-
   // Meses que se pueden liquidar: desde el arranque de la nómina en el sistema
   // (si está definido) hasta el actual; si no, los últimos cuatro.
   const mesesOpc = (() => {
@@ -264,22 +259,16 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
           </Tarjeta>
         )}
         <Tarjeta>
-          <div className="flex justify-between items-center gap-2 flex-wrap">
-            <H2>Liquidación · {nombreMesQ(mes, q).toLowerCase()}</H2>
-            {pendientes.length > 0 && usuario.rol === 'admin' && (
-              <span className="flex gap-2 flex-wrap">
-                <select value={cuentaId} onChange={e => setCuentaId(e.target.value)} aria-label="Cuenta de pago" className="h-[42px] rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo}>
-                  <option value="">Pagar desde…</option>
-                  {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-                </select>
-                <label className="flex items-center gap-2 text-[13px] font-bold" style={{ color: C.gris }}>Fecha de pago
-                  <CampoFecha value={fechaUsar} max={hoy} onChange={e => setFechaPago(e.target.value)} aria-label="Fecha de pago" className="h-[42px] rounded-xl px-3 text-sm font-bold bg-white" style={campoEstilo} /></label>
-                <Boton tono="rojo" onClick={pagarTodos} disabled={!!pagando}>{pagando ? 'Pagando…' : `Pagar ${pendientes.length === 1 ? '' : 'a todos '}${$(pendientes.reduce((s, f) => s + f.l.neto, 0))}`}</Boton>
-              </span>
-            )}
-          </div>
+          <H2>Liquidación · {nombreMesQ(mes, q).toLowerCase()}</H2>
+          {pendientes.length > 0 && usuario.rol === 'admin' && (
+            <div className="flex flex-wrap gap-x-4 gap-y-3 items-start">
+              <div className="flex-1 min-w-[min(100%,300px)] sm:max-w-[520px]"><CuentasPago cuentas={cuentas} partes={partes} onPartes={setPartes} total={totalPendiente} etiqueta="Pagar desde" disabled={!!pagando} /></div>
+              <div className="w-full sm:w-[200px]"><Campo etiqueta="Fecha de pago"><CampoFecha value={fechaUsar} max={hoy} onChange={e => setFechaPago(e.target.value)} aria-label="Fecha de pago" className={campo} style={campoEstilo} /></Campo></div>
+              <Boton tono="rojo" className="w-full sm:w-auto sm:mt-[23px] !min-h-[44px]" onClick={pagarTodos} disabled={!!pagando}>{pagando ? 'Pagando…' : `Pagar ${pendientes.length === 1 ? '' : 'a todos '}${$(totalPendiente)}`}</Boton>
+            </div>
+          )}
           {filas.length === 0 ? <Nota>{inicio && todosActivos.length ? 'Nadie tiene esta quincena en el sistema: es anterior al arranque de la nómina.' : 'Sin empleados activos'}</Nota> : (
-            <Tabla columnas={['Empleado', 'Salario', 'Aux. transporte', 'Comisión', 'Horas extra y recargos', 'Propinas y sobrantes', 'Salud y pensión', 'Otras deducciones', 'Neto a pagar']} min={1000}>
+            <div className="@container min-w-0"><Tabla columnas={['Empleado', 'Salario', 'Aux. transporte', 'Comisión', 'Horas extra y recargos', 'Propinas y sobrantes', 'Salud y pensión', 'Otras deducciones', 'Neto a pagar']} min={1000}>
               {['mod', 'ventas', 'admin'].map(t => {
                 const grupo = filas.filter(f => tipoEmpleado(f.e) === t)
                 if (!grupo.length) return null
@@ -303,6 +292,8 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
                           </tr>
                           {abierto === e.id && (
                             <tr><td colSpan={9} style={{ padding: 12, background: C.fondo, borderBottom: `1px solid ${C.linea}` }}>
+                              {/* El detalle ocupa lo que se ve, aunque la tabla sea más ancha. */}
+                              <div className="sticky left-3" style={{ width: 'calc(100cqw - 24px)' }}>
                               {!pago && usuario.rol === 'admin' && (
                                 <AgregarEnNomina e={e} mes={mes} q={q} p={p} usuario={usuario} desde={l.desde} hasta={l.hasta} incapacidades={d.incapacidades}
                                   primas={primasDe(e)} primaValores={primaValores[e.id]} setPrimaValor={(k, v) => setPrimaValores(x => ({ ...x, [e.id]: { ...(x[e.id] || {}), [k]: v } }))} onCambio={cargar} />
@@ -310,7 +301,9 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
                               <Detalle l={pago ? null : l} pago={pago} cuotas={cuotas} setCuotas={setCuotas} q={q} sig={sig} moviendo={moviendo}
                                 aplazar={usuario.rol === 'admin' && !pago ? (x) => aplazar(e, x) : null} devolver={usuario.rol === 'admin' && !pago ? devolver : null}
                                 anular={pago && puedeAnular(usuario) ? (motivo) => anularPago(e, pago, motivo) : null}
-                                pagar={usuario.rol === 'admin' && !pago ? async () => { if (await pagar(e, l)) cargar() } : null} pagando={pagando === e.id} />
+                                pagar={usuario.rol === 'admin' && !pago ? () => pagar(e, l) : null} pagando={!!pagando}
+                                cuentas={cuentas} partes={partesPara(e)} setPartes={x => setPartesEmpleado(y => ({ ...y, [e.id]: x }))} />
+                              </div>
                             </td></tr>
                           )}
                         </Fragment>
@@ -320,7 +313,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
                 )
               })}
               <tr>{['Total', $(suma('salario') + suma('incapacidad')), $(suma('auxilio')), $(suma('comision')), $(suma('horas')), $(suma('aFavor')), $(-(suma('salud') + suma('pension'))), $(-suma('otrosDescuentos')), $(filas.reduce((s, f) => s + (f.pago ? Number(f.pago.neto_a_pagar) : f.l.neto), 0))].map((x, i) => <td key={i} style={{ ...td(i === 0), fontWeight: 800, borderBottom: 0, borderTop: `1.5px solid ${C.tinta}` }}>{x}</td>)}</tr>
-            </Tabla>
+            </Tabla></div>
           )}
         </Tarjeta>
         <Tarjeta>
@@ -375,7 +368,7 @@ function valorPagado(pago, k) {
   return { salario: n(pago.salario_base), incapacidad: n(pago.incapacidad), auxilio: n(pago.auxilio_transporte), comision: n(pago.comision), horas: n(pago.horas_extra), salud: n(pago.deduccion_salud), pension: n(pago.deduccion_pension), otrosDescuentos: n(pago.total_descuentos), aFavor: n(pago.total_a_favor), neto: n(pago.neto_a_pagar) }[k] || 0
 }
 
-function Detalle({ l, pago, cuotas, setCuotas, q, sig, moviendo, aplazar, devolver, anular, pagar, pagando }) {
+function Detalle({ l, pago, cuotas, setCuotas, q, sig, moviendo, aplazar, devolver, anular, pagar, pagando, cuentas, partes, setPartes }) {
   const det = l || pago?.detalle || {}
   const devengos = det.devengos || [], deducciones = det.deducciones || []
   const [motivo, setMotivo] = useState(null)
@@ -441,12 +434,17 @@ function Detalle({ l, pago, cuotas, setCuotas, q, sig, moviendo, aplazar, devolv
           ))}
         </div>
       )}
-      {pagar && <div className="flex justify-end"><Boton tono="rojo" onClick={pagar} disabled={pagando}>{pagando ? 'Pagando…' : `Pagar ${$(l.neto)}`}</Boton></div>}
+      {pagar && (
+        <div className="flex flex-wrap gap-x-4 gap-y-3 items-start justify-end">
+          <div className="flex-1 min-w-[min(100%,300px)] sm:max-w-[520px]"><CuentasPago cuentas={cuentas} partes={partes} onPartes={setPartes} total={l.neto} etiqueta="Pagar desde" disabled={pagando} /></div>
+          <Boton tono="rojo" className="w-full sm:w-auto sm:mt-[23px] !min-h-[44px]" onClick={pagar} disabled={pagando}>{pagando ? 'Pagando…' : `Pagar ${$(l.neto)}`}</Boton>
+        </div>
+      )}
       {anular && (motivo === null
         ? <div className="flex justify-end"><Boton onClick={() => setMotivo('')}>Anular este pago</Boton></div>
         : (
           <div className="flex flex-col gap-2 rounded-xl p-3" style={{ border: `1.5px solid ${C.linea}`, background: '#fff' }}>
-            <span className="text-sm">La plata vuelve a la cuenta, se quitan las cuotas de préstamo de este pago y el empleado queda pendiente para registrarlo de nuevo.</span>
+            <span className="text-sm">La plata vuelve a cada cuenta de donde salió, se quitan las cuotas de préstamo de este pago y el empleado queda pendiente para registrarlo de nuevo.</span>
             <input value={motivo} onChange={ev => setMotivo(ev.target.value)} placeholder="Motivo de la anulación" className={campo} style={campoEstilo} />
             <div className="flex gap-2 justify-end">
               <Boton onClick={() => setMotivo(null)}>Cancelar</Boton>

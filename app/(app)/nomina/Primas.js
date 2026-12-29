@@ -6,6 +6,8 @@ import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { primaDe, tienePrima, semestrePrima } from '@/lib/nomina'
 import InputDinero from '@/components/InputDinero'
 import CampoFecha from '@/components/CampoFecha'
+import CuentasPago from '@/components/CuentasPago'
+import { partesNuevas, salidasDe, repartirEn, textoCuentas, pasoSalidas, enviarPago, cuentasDeRegistros } from '@/lib/cuentas-varias'
 import { C, $, titulo, campo, campoEstilo, Campo, Boton, Pill } from '../gastos/ui'
 
 // Prima de servicios (art. 306 C.S.T.): un mes de salario por año, pagado en
@@ -34,7 +36,7 @@ export default function Primas({ base, usuario }) {
   const [ajustes, setAjustes] = useState({})
   const [guardados, setGuardados] = useState({})
   const [marcados, setMarcados] = useState({})
-  const [cuentaId, setCuentaId] = useState('')
+  const [partes, setPartes] = useState(() => partesNuevas())
   const [fecha, setFecha] = useState(hoy)
   const [guardando, setGuardando] = useState(false)
   const [confirmar, setConfirmar] = useState(false)
@@ -57,7 +59,9 @@ export default function Primas({ base, usuario }) {
       x.total += Number(p.comision || 0) + Number(p.horas_extra || 0); x.meses.add(p.periodo)
     })
     setVariable(Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x.meses.size ? x.total / x.meses.size : 0])))
-    setPagadas(ps || [])
+    // De qué cuentas salió cada abono; el que va en la nómina, de las de ese pago.
+    const de = await cuentasDeRegistros('nomina', (ps || []).map(x => x.nomina_pago_id || x.id)).catch(() => ({}))
+    setPagadas((ps || []).map(x => ({ ...x, salidas: de[x.nomina_pago_id || x.id] || [] })))
   }, [año, sem, ini, fin])
   useEffect(() => { setPagadas(null); setAjustes({}); setMarcados({}); setConfirmar(false); setAviso(''); cargar() }, [cargar])
 
@@ -121,37 +125,45 @@ export default function Primas({ base, usuario }) {
     cargar()
   }
 
+  // Lo escogido por cuenta, o el aviso de lo que falta.
+  const salidasEscogidas = () => {
+    const l = salidasDe(partes, totalEscogido)
+    if (!l.length) throw new Error('Escoja de qué cuenta sale la plata.')
+    return l
+  }
+  // Todos los empleados escogidos en un solo envío: quedan todos pagados o ninguno.
   const pagar = async () => {
-    if (!cuentaId) { setError('Escoja de qué cuenta sale la plata.'); return }
     if (!escogidas.length) { setError('No hay empleados escogidos.'); return }
     setGuardando(true); setError('')
-    const id = getEmpresaId(), fallos = []
-    for (const f of escogidas) {
-      if (f.sinGuardar) await guardarAjuste(f)
-      const { data: pr, error: e1 } = await supabase.from('nomina_primas').insert({
-        empresa_id: id, empleado_id: f.e.id, anio: año, semestre: sem, desde: f.desde, hasta: fin, dias: f.dias, base_mensual: f.baseMes, valor: f.pagar,
-        cuenta_id: cuentaId, fecha, registrado_por: usuario.nombre,
-      }).select('id').single()
-      if (e1) { fallos.push(`${f.e.nombre}: ${e1.message}`); continue }
-      const { error: e2 } = await supabase.from('movimientos_tesoreria').insert({
-        empresa_id: id, cuenta_id: cuentaId, fecha, tipo: 'salida', monto: f.pagar,
-        concepto: `Prima de servicios ${etiqueta} - ${f.e.nombre}${f.pagar < f.saldo || f.abonos.length ? ' (abono)' : ''}`, referencia_tipo: 'nomina', referencia_id: pr.id,
-      })
-      if (e2) fallos.push(`${f.e.nombre}: la prima quedó registrada, pero no la salida de la cuenta (${e2.message})`)
-    }
-    setGuardando(false); setConfirmar(false)
-    if (fallos.length) setError('Con novedad: ' + fallos.join(' · '))
-    else setAviso(`Prima pagada o abonada a ${escogidas.length} ${escogidas.length === 1 ? 'empleado' : 'empleados'}: ${$(totalEscogido)}.`)
-    setAjustes({}); setMarcados({})
-    cargar()
+    try {
+      const id = getEmpresaId(), reparto = repartirEn(salidasEscogidas(), escogidas.map(f => f.pagar))
+      for (const f of escogidas.filter(x => x.sinGuardar)) {
+        const e1 = await guardarAjuste(f)
+        if (e1) throw new Error(`No se guardó la base de ${f.e.nombre} y no se pagó nada: ${e1.message}`)
+      }
+      const pasos = escogidas.flatMap((f, i) => [
+        { op: 'crear', tabla: 'nomina_primas', como: `p${i}`, filas: [{
+          empresa_id: id, empleado_id: f.e.id, anio: año, semestre: sem, desde: f.desde, hasta: fin, dias: f.dias, base_mensual: f.baseMes, valor: f.pagar,
+          cuenta_id: reparto[i][0].cuentaId, fecha, registrado_por: usuario.nombre,
+        }] },
+        pasoSalidas(reparto[i], { total: f.pagar, fecha, concepto: `Prima de servicios ${etiqueta} - ${f.e.nombre}${f.pagar < f.saldo || f.abonos.length ? ' (abono)' : ''}`, tipo: 'nomina', referencia: `{{p${i}.id}}` }),
+      ])
+      await enviarPago({ tipo: 'primas', usuario: usuario.nombre, datos: pasos, armar: () => pasos })
+      setAviso(`Prima pagada o abonada a ${escogidas.length} ${escogidas.length === 1 ? 'empleado' : 'empleados'}: ${$(totalEscogido)}.`)
+      setAjustes({}); setMarcados({}); setPartes(partesNuevas(partes[0].cuentaId)); setConfirmar(false)
+      cargar()
+    } catch (e) { setError(e.message) }
+    setGuardando(false)
   }
 
   const anular = async (x) => {
     setGuardando(true); setError('')
-    const { error: e1 } = await supabase.from('movimientos_tesoreria').delete().eq('referencia_tipo', 'nomina').eq('referencia_id', x.id)
-    if (e1) { setError('No se pudo anular: ' + e1.message); setGuardando(false); return }
-    const { error: e2 } = await supabase.from('nomina_primas').update({ anulado: true, anulado_por: usuario.nombre }).eq('id', x.id)
-    if (e2) setError('Se devolvió la plata a la cuenta, pero la prima no quedó anulada: ' + e2.message)
+    try {
+      await enviarPago({ tipo: 'anular_prima', usuario: usuario.nombre, datos: [x.id], armar: () => [
+        { op: 'cambiar', tabla: 'nomina_primas', donde: { id: x.id, anulado: false }, valores: { anulado: true, anulado_por: usuario.nombre }, minimo: 1, aviso: 'Ese pago ya estaba anulado.' },
+        { op: 'quitar', tabla: 'movimientos_tesoreria', donde: { referencia_tipo: 'nomina', referencia_id: x.id } },
+      ] })
+    } catch (e) { setError(e.message) }
     setGuardando(false); setAnulando(null); cargar()
   }
 
@@ -192,7 +204,7 @@ export default function Primas({ base, usuario }) {
               </div>
               {f.abonos.map(x => (
                 <div key={x.id} className="flex justify-between gap-2 flex-wrap text-[13px]" style={{ color: C.gris }}>
-                  <span><b style={{ color: C.tinta }}>{$(x.valor)}</b> el {fechaCorta(x.fecha)} · {x.nomina_pago_id ? 'con la nómina' : 'desde'} {x.cuentas?.nombre || 'cuenta'} · {x.registrado_por}</span>
+                  <span><b style={{ color: C.tinta }}>{$(x.valor)}</b> el {fechaCorta(x.fecha)} · {x.nomina_pago_id ? 'con la nómina, desde' : 'desde'} {textoCuentas(x.salidas, base.cuentas, !x.nomina_pago_id) || x.cuentas?.nombre || 'cuenta'} · {x.registrado_por}</span>
                   {x.nomina_pago_id ? <span className="text-[12.5px]">Se anula anulando ese pago de nómina</span> : usuario.gerencia && (anulando === x.id
                     ? <span className="flex gap-2"><Boton tono="alerta" onClick={() => anular(x)} disabled={guardando}>Sí, anular</Boton><Boton onClick={() => setAnulando(null)}>Cancelar</Boton></span>
                     : <button type="button" onClick={() => setAnulando(x.id)} className="text-[13px] font-bold underline underline-offset-4" style={{ color: C.tinta }}>Anular</button>)}
@@ -232,22 +244,17 @@ export default function Primas({ base, usuario }) {
       {porPagar.length > 0 && (
         <div className="bg-white rounded-[18px] p-4 flex flex-col gap-3">
           <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))' }}>
-            <Campo etiqueta="Sale de la cuenta">
-              <select value={cuentaId} onChange={e => { setCuentaId(e.target.value); setError('') }} className={campo} style={campoEstilo}>
-                <option value="">Escoger cuenta</option>
-                {base.cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-              </select>
-            </Campo>
+            <CuentasPago cuentas={base.cuentas} partes={partes} onPartes={x => { setPartes(x); setError(''); setConfirmar(false) }} total={totalEscogido} disabled={guardando} />
             <Campo etiqueta="Fecha de pago"><CampoFecha value={fecha} max={hoy} onChange={e => e.target.value && setFecha(e.target.value)} className={campo} style={campoEstilo} /></Campo>
           </div>
           {error && <b className="text-[13.5px]" style={{ color: C.rojo }}>{error}</b>}
           {confirmar ? (
             <div className="flex flex-wrap gap-2 items-center justify-between rounded-xl p-3" style={{ background: C.suave }}>
-              <span className="text-[14px]">Sale {$(totalEscogido)} de {base.cuentas.find(c => c.id === cuentaId)?.nombre} el {fechaCorta(fecha)} para {escogidas.length} {escogidas.length === 1 ? 'empleado' : 'empleados'}.</span>
+              <span className="text-[14px]">Sale {$(totalEscogido)} de {textoCuentas(salidasDe(partes, totalEscogido), base.cuentas)} el {fechaCorta(fecha)} para {escogidas.length} {escogidas.length === 1 ? 'empleado' : 'empleados'}.</span>
               <span className="flex gap-2"><Boton tono="rojo" onClick={pagar} disabled={guardando}>{guardando ? 'Pagando…' : 'Confirmar pago'}</Boton><Boton onClick={() => setConfirmar(false)}>Cancelar</Boton></span>
             </div>
           ) : (
-            <Boton tono="rojo" className="self-start min-h-[46px]" disabled={!escogidas.length} onClick={() => { if (!cuentaId) { setError('Escoja de qué cuenta sale la plata.'); return } setConfirmar(true) }}>
+            <Boton tono="rojo" className="self-start min-h-[46px]" disabled={!escogidas.length} onClick={() => { try { salidasEscogidas(); setError(''); setConfirmar(true) } catch (e) { setError(e.message) } }}>
               {escogidas.length ? `Pagar a ${escogidas.length} ${escogidas.length === 1 ? 'empleado' : 'empleados'} · ${$(totalEscogido)}` : 'Marque a quién va a pagar'}
             </Boton>
           )}

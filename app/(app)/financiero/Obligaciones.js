@@ -4,6 +4,8 @@ import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { TIPOS_OBLIGACION, cargarObligaciones, crearObligacion, editarObligacion, registrarPagoObligacion, proximaCuota, interesSugerido, mesesSinPagar, mesDeCuota, esAbonoCapital, nombreMesCorto } from '@/lib/obligaciones'
 import CampoFecha from '@/components/CampoFecha'
 import InputDinero from '@/components/InputDinero'
+import CuentasPago from '@/components/CuentasPago'
+import { partesNuevas, salidasDe } from '@/lib/cuentas-varias'
 import { C, $, fechaCorta, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo } from '../gastos/ui'
 
 // Obligaciones financieras por empresa: saldo, cuota, próxima fecha y pagos con
@@ -55,24 +57,15 @@ export default function Obligaciones({ caja, usuario, recargar }) {
   const abrirEditar = (o) => { setPago(null); setForm({ id: o.id, tipo: o.tipo, entidad: o.entidad || '', descripcion: o.descripcion || '', saldo_inicial: String(o.saldo_inicial ?? ''), tasa_mensual: o.tasa_mensual ? String(o.tasa_mensual) : '', cuota: o.cuota ? String(o.cuota) : '', plazo_meses: o.plazo_meses ? String(o.plazo_meses) : '', fecha_inicio: o.fecha_inicio, dia_pago: o.dia_pago ? String(o.dia_pago) : '', cuentaId: '' }) }
   // Cuota (capital + intereses) o abono a capital; puede salir de varias cuentas.
   const cuotaSugerida = (o) => { const intereses = interesSugerido(o); const total = Number(o.cuota) || o.saldo + intereses; return { capital: String(Math.max(0, Math.min(total - intereses, o.saldo))), intereses: String(intereses) } }
-  const abrirPago = (o) => setPago({ o, abono: false, fecha: hoy, periodo: mesesSinPagar(o, hoy)[0] || hoy.slice(0, 7), ...cuotaSugerida(o), partes: [{ cuentaId: '', valor: '' }] })
+  const abrirPago = (o) => setPago({ o, abono: false, fecha: hoy, periodo: mesesSinPagar(o, hoy)[0] || hoy.slice(0, 7), ...cuotaSugerida(o), partes: partesNuevas() })
   const totalPago = pago ? num(pago.capital) + num(pago.intereses) : 0
-  const repartido = pago ? pago.partes.reduce((s, x) => s + num(x.valor), 0) : 0
-  const variasCuentas = (pago?.partes.length || 0) > 1
-  const cambiarParte = (i, campos) => setPago(p => ({ ...p, partes: p.partes.map((x, j) => j === i ? { ...x, ...campos } : x) }))
   const pagar = async () => {
     const capital = num(pago.capital), intereses = num(pago.intereses)
     if (capital + intereses <= 0) { alert('Escriba el valor del pago.'); return }
     if (capital > pago.o.saldo + 0.5) { alert(`El capital no puede superar el saldo de ${$(pago.o.saldo)}.`); return }
-    const cuentasPago = variasCuentas ? pago.partes.map(x => ({ cuentaId: x.cuentaId, monto: num(x.valor) })) : pago.partes[0].cuentaId ? [{ cuentaId: pago.partes[0].cuentaId, monto: capital + intereses }] : []
-    if (variasCuentas) {
-      if (cuentasPago.some(c => !c.cuentaId || !(c.monto > 0))) { alert('Escoja la cuenta y el valor de cada salida.'); return }
-      if (new Set(cuentasPago.map(c => c.cuentaId)).size < cuentasPago.length) { alert('Hay una cuenta repetida.'); return }
-      if (Math.abs(repartido - (capital + intereses)) > 0.5) { alert(`Lo que sale de las cuentas (${$(repartido)}) no suma el valor del pago (${$(capital + intereses)}).`); return }
-    }
     setGuardando(true)
     try {
-      await registrarPagoObligacion(pago.o, { fecha: pago.fecha, capital, intereses, cuentas: cuentasPago, abono: pago.abono, periodo: pago.periodo, usuario: usuario.nombre })
+      await registrarPagoObligacion(pago.o, { fecha: pago.fecha, capital, intereses, salidas: salidasDe(pago.partes, capital + intereses), abono: pago.abono, periodo: pago.periodo, usuario: usuario.nombre })
       setPago(null)
       await cargar()
       recargar()
@@ -153,24 +146,7 @@ export default function Obligaciones({ caja, usuario, recargar }) {
                       </Campo>
                     )}
                   </div>
-                  <div className="flex flex-col gap-2">
-                    <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>{variasCuentas ? 'Sale de estas cuentas' : 'Sale de la cuenta'}</span>
-                    {pago.partes.map((x, i) => (
-                      <div key={i} className="grid gap-2 items-center" style={{ gridTemplateColumns: variasCuentas ? 'minmax(0,1fr) 140px 36px' : 'minmax(0,1fr)' }}>
-                        <select value={x.cuentaId} onChange={e => cambiarParte(i, { cuentaId: e.target.value })} className={campo} style={campoEstilo} aria-label="Cuenta">
-                          <option value="">{variasCuentas ? 'Escoja la cuenta' : 'Sin cuenta'}</option>
-                          {cuentas.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-                        </select>
-                        {variasCuentas && <InputDinero value={x.valor} onChange={e => cambiarParte(i, { valor: e.target.value })} placeholder="Valor" aria-label="Valor que sale de esta cuenta" className={campo + ' text-right'} style={campoEstilo} />}
-                        {variasCuentas && <button type="button" aria-label="Quitar cuenta" onClick={() => setPago(p => ({ ...p, partes: p.partes.filter((_, j) => j !== i) }))} className="h-9 w-9 rounded-lg font-bold" style={{ color: C.gris }}>×</button>}
-                      </div>
-                    ))}
-                    <div className="flex justify-between gap-2 flex-wrap items-center">
-                      <button type="button" onClick={() => setPago(p => ({ ...p, partes: p.partes.length === 1 ? [{ ...p.partes[0], valor: p.partes[0].valor || String(Math.max(0, totalPago)) }, { cuentaId: '', valor: '' }] : [...p.partes, { cuentaId: '', valor: String(Math.max(0, totalPago - repartido)) }] }))}
-                        className="text-[13px] font-bold underline" style={{ color: C.tinta }}>+ Otra cuenta</button>
-                      {variasCuentas && Math.abs(totalPago - repartido) > 0.5 && <span className="text-[13px] font-bold" style={{ color: '#8E1117' }}>{totalPago > repartido ? `Falta repartir ${$(totalPago - repartido)}` : `Sobran ${$(repartido - totalPago)}`}</span>}
-                    </div>
-                  </div>
+                  <CuentasPago cuentas={cuentas} partes={pago.partes} onPartes={partes => setPago(p => ({ ...p, partes }))} total={totalPago} vacio="Sin cuenta" disabled={guardando} />
                   <div className="flex gap-2 justify-end"><Boton tono="blanco" onClick={() => setPago(null)}>Cancelar</Boton><Boton tono="rojo" onClick={pagar} disabled={guardando}>{`${pago.abono ? 'Abonar' : 'Pagar'} ${$(totalPago)}`}</Boton></div>
                 </div>
               ) : (
