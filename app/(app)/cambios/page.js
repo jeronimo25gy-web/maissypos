@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation'
 import { inicioDelRol } from '@/lib/navegacion'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar } from '@/lib/operacion'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { calcularStockPorSku } from '@/lib/inventario-helpers'
 import { faltantesDeBodega, avisoStock } from '@/lib/control-existencias'
@@ -257,6 +258,16 @@ export default function Cambios() {
     const validos = items.filter(it => it.sku && parseFloat(it.cantidad) > 0)
     if (validos.length === 0) { alert('Ingresa al menos un producto con cantidad'); return }
     const quedaPorReponer = tipo === 'mano_a_mano' && incluyeProveedor && pendienteReponer
+    const firma = JSON.stringify([validos, tipo, momento, vendedorId, clienteId, quedaPorReponer])
+    const terminar = (r) => {
+      setGuardando(false)
+      if (!r.ok) { alert(r.mensaje); return }
+      if (quedaPorReponer) cargarPorReponer()
+      recargarCostoMes()
+      setGuardado(true)
+    }
+    const previa = await retomar('cambio', firma)
+    if (previa) { terminar(previa); return }
     if ((tipo === 'descuenta_proveedor' || quedaPorReponer) && validos.some(it => !it.proveedorId)) {
       alert(quedaPorReponer ? 'Selecciona el proveedor que debe reponer cada producto' : 'Selecciona el proveedor afectado en cada producto')
       return
@@ -292,10 +303,8 @@ export default function Cambios() {
       valor: esFabricante ? (tipo === 'perdida_negocio' ? Math.round(parseFloat(it.cantidad) * (costoUnidad(it.sku, it.destino) || 0)) || null : null)
         : (tipo === 'descuenta_proveedor' || tipo === 'perdida_negocio') && it.valor ? parseFloat(it.valor) : null
     }))
-    const { error } = await supabase.from('novedades').insert(registros)
-    if (error) { alert('Error: ' + error.message); setGuardando(false); return }
-
-    const fallos = []
+    // El cambio, el inventario, el gasto y el saldo del proveedor van en un solo envío.
+    const pasos = [{ op: 'crear', tabla: 'novedades', filas: registros }]
 
     if (afectaInventario(tipo)) {
       const movimientos = validos.map(it => ({
@@ -306,15 +315,13 @@ export default function Cambios() {
         tipo_movimiento: 'salida',
         referencia: tipo === 'descuenta_proveedor' ? 'Cambio - descuento a proveedor' : tipo === 'mano_a_mano' ? 'Cambio - mano a mano' : 'Cambio - perdida del negocio'
       }))
-      const { error: errMov } = await supabase.from('inventario_mov').insert(movimientos)
-      if (errMov) fallos.push('actualizar el inventario disponible')
+      pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: movimientos })
     }
     if (bajaPorReponer) {
-      const { error: errMov } = await supabase.from('inventario_mov').insert(validos.map(it => ({
+      pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: validos.map(it => ({
         empresa_id: empresaId, sku: it.sku, cantidad: parseFloat(it.cantidad), fecha,
         tipo_movimiento: 'salida', referencia: 'Cambio - apartado por reponer',
-      })))
-      if (errMov) fallos.push('apartar del inventario la unidad mala')
+      })) })
     }
 
     // Quien fabrica no lo manda a Gastos: va en Cambios por calidad de Finanzas.
@@ -330,42 +337,37 @@ export default function Cambios() {
           registrado_por: usuario.nombre
         }
       })
-      const { error: errGasto } = await supabase.from('gastos_admin').insert(gastos)
-      if (errGasto) fallos.push('registrar la perdida en Gastos Admin')
+      pasos.push({ op: 'crear', tabla: 'gastos_admin', filas: gastos })
     }
 
+    const avisos = []
     if (tipo === 'descuenta_proveedor') {
       const porProveedor = {}
       validos.forEach(it => {
         porProveedor[it.proveedorId] = (porProveedor[it.proveedorId] || 0) + parseFloat(it.valor || 0)
       })
       for (const [proveedorId, creditoTotal] of Object.entries(porProveedor)) {
-        const { data: factura } = await supabase.from('facturas_proveedores').select('id, total_pendiente')
-          .eq('proveedor_id', proveedorId).eq('empresa_id', empresaId).eq('estado', 'pendiente').maybeSingle()
-        const saldoActual = factura?.total_pendiente || 0
-        // Si el descuento es mayor que lo que se le debe, lo que sobra queda a
-        // favor de la empresa en el estado de cuenta del proveedor.
-        const nuevoSaldo = saldoActual - creditoTotal
-        if (creditoTotal > saldoActual) {
-          const prov = proveedores.find(p => p.id === proveedorId)
-          alert(`A ${prov?.nombre || 'el proveedor'} se le debían $${Math.max(0, saldoActual).toLocaleString('es-CO')}. Quedan $${Math.abs(nuevoSaldo).toLocaleString('es-CO')} a favor en su estado de cuenta.`)
-        }
-        if (factura) {
-          const { error: errFactura } = await supabase.from('facturas_proveedores')
-            .update({ total_pendiente: nuevoSaldo, updated_at: new Date().toISOString() })
-            .eq('id', factura.id)
-          if (errFactura) fallos.push('actualizar el saldo del proveedor')
-        }
+        const aviso = await avisoAFavor(proveedorId, creditoTotal)
+        if (aviso === null) { setGuardando(false); alert(SIN_LEER); return }
+        if (aviso) avisos.push(aviso)
+        pasos.push({ op: 'saldo_proveedor', empresa_id: empresaId, proveedor_id: proveedorId, suma: -creditoTotal })
       }
     }
+    const r = await guardarOperacion({ tipo: 'cambio', firma, empresaId, usuario: usuario.nombre, pasos })
+    if (r.ok && avisos.length) alert(avisos.join('\n'))
+    terminar(r)
+  }
 
-    if (fallos.length > 0) {
-      alert('El cambio se registro, pero algo fallo en: ' + fallos.join(', ') + '. Avisale al admin para que lo revise.')
-    }
-    if (quedaPorReponer) cargarPorReponer()
-    recargarCostoMes()
-    setGuardado(true)
-    setGuardando(false)
+  // Si el descuento es mayor que lo que se le debe al proveedor, lo que sobra
+  // queda a favor de la empresa en su estado de cuenta. null: no se pudo leer.
+  const SIN_LEER = 'No fue posible leer lo que se le debe al proveedor (revise la señal). No se guardó nada: intente de nuevo.'
+  const avisoAFavor = async (proveedorId, descuento) => {
+    const { data, error } = await supabase.from('facturas_proveedores').select('total_pendiente')
+      .eq('proveedor_id', proveedorId).eq('empresa_id', getEmpresaId()).eq('estado', 'pendiente').limit(1)
+    if (error) return null
+    const saldo = Number(data?.[0]?.total_pendiente || 0)
+    if (descuento <= saldo) return ''
+    return `A ${proveedores.find(p => p.id === proveedorId)?.nombre || 'el proveedor'} se le debían $${Math.max(0, saldo).toLocaleString('es-CO')}. Quedan $${Math.abs(saldo - descuento).toLocaleString('es-CO')} a favor en su estado de cuenta.`
   }
 
   // Cambios mano a mano que el proveedor todavia no ha repuesto (Distri).
@@ -399,9 +401,10 @@ export default function Cambios() {
     const resta = Number(n.cantidad) - cant
     if (!confirm(`¿${n.proveedores?.nombre || 'El proveedor'} repuso ${cant} und de ${nombre}?\n\nEntran ${cant} und a bodega${resta > 0 ? ` y quedan ${resta} und por reponer` : ' y el cambio queda completo'}.`)) return
     setProcesandoId(n.id)
-    const { error } = await supabase.rpc('reponer_cambio', { p_novedad: n.id, p_cantidad: cant, p_registrado_por: usuario.nombre })
+    const firma = JSON.stringify([n.id, n.cantidad, cant])
+    const r = (await retomar('reponer_cambio', firma)) || await guardarOperacion({ tipo: 'reponer_cambio', firma, empresaId: getEmpresaId(), usuario: usuario.nombre, pasos: [{ op: 'reponer_cambio', novedad: n.id, cantidad: cant, usuario: usuario.nombre }] })
     setProcesandoId(null)
-    if (error) { alert('Error: ' + error.message); return }
+    if (!r.ok) { alert(r.mensaje); if (r.anterior) cargarPorReponer(); return }
     setReponiendo(null)
     cargarPorReponer()
   }
@@ -410,12 +413,19 @@ export default function Cambios() {
   // inventario (la unidad mala ya habia salido: apartada en bodega o cambiada
   // al cliente en ruta); solo registra el gasto al costo de compra.
   // Aparta las unidades a resolver (Descontar o Pérdida) en su propia fila; el
-  // resto sigue en Por reponer. Si son todas, devuelve el mismo cambio.
-  const separarUnidades = async (n, cant) => {
-    if (cant === Number(n.cantidad)) return n.id
-    const { data, error } = await supabase.rpc('separar_cambio', { p_novedad: n.id, p_cantidad: cant })
-    if (error) { alert('Error: ' + error.message); return null }
-    return data
+  // resto sigue en Por reponer. Si son todas, queda en el mismo cambio. Todo en
+  // un solo envío con el gasto o el saldo del proveedor.
+  const resolverPorReponer = async (n, cant, valor, tipoNuevo, paso) => {
+    const firma = JSON.stringify([n.id, n.cantidad, cant, valor, tipoNuevo]), empresaId = getEmpresaId()
+    setProcesandoId(n.id)
+    const r = (await retomar('resolver_cambio', firma)) || await guardarOperacion({ tipo: 'resolver_cambio', firma, empresaId, usuario: usuario.nombre, pasos: [
+      { op: 'separar_cambio', novedad: n.id, cantidad: cant, como: 'n' },
+      { op: 'cambiar', tabla: 'novedades', donde: { id: '{{n.id}}', empresa_id: empresaId }, minimo: 1, valores: { tipo: tipoNuevo, pendiente_reponer: false, valor, revisado: true } },
+      paso,
+    ] })
+    setProcesandoId(null)
+    if (!r.ok) { alert(r.mensaje); if (r.anterior) cargarPorReponer() }
+    return r.ok
   }
   const leerCantidad = (t) => parseFloat(String(t || '').replace(',', '.'))
 
@@ -433,21 +443,12 @@ export default function Cambios() {
     const valor = Math.round(Number(perdiendo?.costo || 0) * cant)
     const resta = Number(n.cantidad) - cant
     if (!confirm(`${n.proveedores?.nombre || 'El proveedor'} no va a reponer ${cant} und de ${p?.nombre || n.sku}.\n\nPasan a pérdida del negocio por $${valor.toLocaleString('es-CO')} (al costo) y se registra en Gastos Admin.${resta > 0 ? ` Quedan ${resta} und por reponer.` : ''} ¿Seguro?`)) return
-    setProcesandoId(n.id)
-    const id = await separarUnidades(n, cant)
-    if (!id) { setProcesandoId(null); return }
-    const { error } = await supabase.from('novedades')
-      .update({ tipo: 'perdida_negocio', pendiente_reponer: false, valor, revisado: true })
-      .eq('id', id).eq('empresa_id', getEmpresaId())
-    if (error) { setProcesandoId(null); alert('Error: ' + error.message); cargarPorReponer(); return }
-    const { error: errGasto } = await supabase.from('gastos_admin').insert({
+    if (!await resolverPorReponer(n, cant, valor, 'perdida_negocio', { op: 'crear', tabla: 'gastos_admin', filas: [{
       empresa_id: getEmpresaId(), fecha: obtenerFechaActual(), categoria: 'Pérdida por calidad',
       descripcion: `${p?.nombre || n.sku} (${n.sku}) x${cant} - ${n.proveedores?.nombre || 'proveedor'} no repuso${n.motivo ? ' - ' + n.motivo : ''}`,
       valor, registrado_por: usuario.nombre,
-    })
-    setProcesandoId(null)
+    }] })) return
     setPerdiendo(null)
-    if (errGasto) alert('Quedo como perdida, pero no se pudo registrar el gasto: ' + errGasto.message)
     cargarPorReponer()
   }
 
@@ -483,27 +484,17 @@ export default function Cambios() {
     const p = getProducto(n.sku)
     const nombreProv = n.proveedores?.nombre || 'El proveedor'
     const empresaId = getEmpresaId()
-    const { data: factura } = await supabase.from('facturas_proveedores').select('id, total_pendiente')
+    const { data: factura, error: eFac } = await supabase.from('facturas_proveedores').select('id, total_pendiente')
       .eq('proveedor_id', n.proveedor_id).eq('empresa_id', empresaId).eq('estado', 'pendiente').maybeSingle()
+    if (eFac) { alert(SIN_LEER); return }
     const saldoActual = Number(factura?.total_pendiente || 0)
     if (!factura || valor > saldoActual) {
       alert(`A ${nombreProv} se le deben $${saldoActual.toLocaleString('es-CO')}, menos que los $${valor.toLocaleString('es-CO')} a descontar. Registre primero la compra pendiente o use Pérdida.`)
       return
     }
     if (!confirm(`Descontar $${valor.toLocaleString('es-CO')} a ${nombreProv} por ${cant} und de ${p?.nombre || n.sku}.\n\nLo que se le debe pasa de $${saldoActual.toLocaleString('es-CO')} a $${(saldoActual - valor).toLocaleString('es-CO')}${resta > 0 ? ` y quedan ${resta} und por reponer` : ' y ya no queda nada por reponer'}. ¿Seguro?`)) return
-    setProcesandoId(n.id)
-    const id = await separarUnidades(n, cant)
-    if (!id) { setProcesandoId(null); return }
-    const { error } = await supabase.from('novedades')
-      .update({ tipo: 'descuenta_proveedor', pendiente_reponer: false, valor, revisado: true })
-      .eq('id', id).eq('empresa_id', empresaId)
-    if (error) { setProcesandoId(null); alert('Error: ' + error.message); cargarPorReponer(); return }
-    const { error: errFactura } = await supabase.from('facturas_proveedores')
-      .update({ total_pendiente: saldoActual - valor, updated_at: new Date().toISOString() })
-      .eq('id', factura.id)
-    setProcesandoId(null)
+    if (!await resolverPorReponer(n, cant, valor, 'descuenta_proveedor', { op: 'saldo_proveedor', empresa_id: empresaId, proveedor_id: n.proveedor_id, suma: -valor, exigir_saldo: true })) return
     setDescontando(null)
-    if (errFactura) alert('El cambio quedó como descuento, pero no se pudo bajar el saldo del proveedor: ' + errFactura.message)
     cargarPorReponer()
     cargarResumenMes()
   }
@@ -533,13 +524,26 @@ export default function Cambios() {
     if (!esFabricante && (conf.tipo === 'descuenta_proveedor' || conf.tipo === 'perdida_negocio') && !parseFloat(conf.valor || 0)) {
       alert('Ingresa el valor'); return
     }
+    const firma = JSON.stringify([n.id, conf])
+    const terminar = (r) => {
+      setProcesandoId(null)
+      if (!r.ok) { alert(r.mensaje); if (r.anterior) cargarPendientes(); return false }
+      setPendientes(prev => prev.filter(p => p.id !== n.id))
+      setClasificacion(prev => { const c = { ...prev }; delete c[n.id]; return c })
+      if (conf.tipo === 'mano_a_mano' && conf.repone) cargarPorReponer()
+      cargarResumenMes()
+      recargarCostoMes()
+      return true
+    }
+    const previa = await retomar('confirmar_cambio', firma)
+    if (previa) return terminar(previa)
     if (afectaInventario(conf.tipo) && !(await confirmarSiDejaNegativo({ [n.sku]: n.cantidad }))) return
     setProcesandoId(n.id)
     const empresaId = getEmpresaId()
     const valorFinal = esFabricante ? (conf.tipo === 'perdida_negocio' ? Math.round(Number(n.cantidad) * (costoUnidad(n.sku, conf.destino) || 0)) || null : null)
       : (conf.tipo === 'descuenta_proveedor' || conf.tipo === 'perdida_negocio') ? parseFloat(conf.valor || 0) : null
 
-    const { error: errUpd } = await supabase.from('novedades').update({
+    const pasos = [{ op: 'cambiar', tabla: 'novedades', donde: { id: n.id, empresa_id: empresaId, revisado: false }, minimo: 1, aviso: 'Este cambio ya lo confirmó otra persona. Actualice la pantalla.', valores: {
       tipo: conf.tipo,
       // Mano a mano que el proveedor debe reponer conserva su proveedor; si se
       // reclasifica a descuento o perdida, ya no queda nada por reponer.
@@ -550,10 +554,7 @@ export default function Cambios() {
       motivo: conf.motivo || n.motivo,
       destino: esFabricante ? conf.destino || 'desecho' : null,
       revisado: true
-    }).eq('id', n.id).eq('empresa_id', empresaId)
-    if (errUpd) { alert('Error: ' + errUpd.message); setProcesandoId(null); return }
-
-    const fallos = []
+    } }]
     // Si este cambio vino de un despacho (kiosco o liquidacion), esas unidades ya se
     // restaron del stock cuando se calculo el despachado total -- nunca se sumaron de
     // vuelta como "devuelto" porque no volvieron a bodega. Restarlas otra vez aqui las
@@ -561,53 +562,36 @@ export default function Cambios() {
     // modulo (nunca paso por un despacho, asi que nunca se descontaron).
     const vinoDeDespacho = n.de_liquidacion || n.motivo === 'Reportado en liquidacion del kiosco'
     if (afectaInventario(conf.tipo) && !vinoDeDespacho) {
-      const { error: errMov } = await supabase.from('inventario_mov').insert({
+      pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: [{
         empresa_id: empresaId, sku: n.sku, cantidad: n.cantidad, fecha: n.fecha,
         tipo_movimiento: 'salida',
         referencia: conf.tipo === 'descuenta_proveedor' ? 'Cambio - descuento a proveedor' : conf.tipo === 'mano_a_mano' ? 'Cambio - mano a mano' : 'Cambio - perdida del negocio'
-      })
-      if (errMov) fallos.push('actualizar el inventario')
+      }] })
     }
 
     if (conf.tipo === 'perdida_negocio' && !esFabricante) {
       const p = getProducto(n.sku)
-      const { error: errGasto } = await supabase.from('gastos_admin').insert({
+      pasos.push({ op: 'crear', tabla: 'gastos_admin', filas: [{
         empresa_id: empresaId, fecha: n.fecha, categoria: 'Pérdida por calidad',
         descripcion: `${p?.nombre || n.sku} (${n.sku}) x${n.cantidad}${conf.motivo ? ' - ' + conf.motivo : ''}`,
         valor: valorFinal || 0, registrado_por: usuario.nombre
-      })
-      if (errGasto) fallos.push('registrar la perdida en Gastos Admin')
+      }] })
     }
 
+    let aviso = ''
     if (conf.tipo === 'descuenta_proveedor') {
-      const { data: factura } = await supabase.from('facturas_proveedores').select('id, total_pendiente')
-        .eq('proveedor_id', conf.proveedorId).eq('empresa_id', empresaId).eq('estado', 'pendiente').maybeSingle()
-      const saldoActual = factura?.total_pendiente || 0
-      const nuevoSaldo = saldoActual - valorFinal
-      if (valorFinal > saldoActual) {
-        const prov = proveedores.find(p => p.id === conf.proveedorId)
-        alert(`A ${prov?.nombre || 'el proveedor'} se le debían $${Math.max(0, saldoActual).toLocaleString('es-CO')}. Quedan $${Math.abs(nuevoSaldo).toLocaleString('es-CO')} a favor en su estado de cuenta.`)
-      }
-      if (factura) {
-        const { error: errFactura } = await supabase.from('facturas_proveedores')
-          .update({ total_pendiente: nuevoSaldo, updated_at: new Date().toISOString() })
-          .eq('id', factura.id)
-        if (errFactura) fallos.push('actualizar el saldo del proveedor')
-      }
+      aviso = await avisoAFavor(conf.proveedorId, valorFinal)
+      if (aviso === null) { setProcesandoId(null); alert(SIN_LEER); return }
+      pasos.push({ op: 'saldo_proveedor', empresa_id: empresaId, proveedor_id: conf.proveedorId, suma: -valorFinal })
     }
-
-    if (fallos.length > 0) alert('Se clasifico, pero fallo: ' + fallos.join(', ') + '. Avisale al admin para que lo revise.')
-    setPendientes(prev => prev.filter(p => p.id !== n.id))
-    setClasificacion(prev => { const c = { ...prev }; delete c[n.id]; return c })
-    setProcesandoId(null)
-    if (conf.tipo === 'mano_a_mano' && conf.repone) cargarPorReponer()
-    cargarResumenMes()
-    recargarCostoMes()
+    const r = await guardarOperacion({ tipo: 'confirmar_cambio', firma, empresaId, usuario: usuario.nombre, pasos })
+    if (r.ok && aviso) alert(aviso)
+    return terminar(r)
   }
 
   // Todos los pendientes como mano a mano (lo mas comun), de una vez.
   const clasificarTodosManoAMano = async () => {
-    for (const n of [...pendientes]) await confirmarPendiente(n, { ...getClasificacion(n), tipo: 'mano_a_mano' })
+    for (const n of [...pendientes]) if (!await confirmarPendiente(n, { ...getClasificacion(n), tipo: 'mano_a_mano' })) break
   }
 
   const cargarHistorial = async (desde, hasta) => {

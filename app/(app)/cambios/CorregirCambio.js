@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar } from '@/lib/operacion'
 import InputDinero from '@/components/InputDinero'
 
 // Corregir un cambio ya registrado (solo Gerencia): tipo, si queda pendiente
@@ -71,72 +72,64 @@ export default function CorregirCambio({ n, producto, proveedores, fabricante, c
     const antes = efectos(n, fabricante), despues = efectos(nuevo, fabricante)
     const nombre = producto?.nombre || n.sku
     const avisos = []
-    try {
-      const { error: e1 } = await supabase.from('novedades').update({
-        tipo, cantidad: cant, pendiente_reponer: nuevo.pendiente_reponer, proveedor_id: nuevo.proveedor_id, valor: valorNuevo, destino: nuevo.destino, revisado: true,
-      }).eq('id', n.id).eq('empresa_id', empresaId)
-      if (e1) throw e1
-
-      // Inventario: solo la diferencia, con la fecha del cambio.
-      const dif = despues.inv - antes.inv
-      if (Math.abs(dif) > 1e-9) {
-        const { error: e2 } = await supabase.from('inventario_mov').insert({ empresa_id: empresaId, sku: n.sku, cantidad: Math.abs(dif), fecha: n.fecha, tipo_movimiento: dif > 0 ? 'salida' : 'entrada', referencia: 'Corrección de cambio' })
-        if (e2) throw e2
-      }
-
-      // Saldo con proveedores: se devuelve el descuento anterior y se aplica el nuevo.
-      const ajustes = {}
-      if (antes.descuento) ajustes[antes.descuento.proveedorId] = (ajustes[antes.descuento.proveedorId] || 0) + antes.descuento.valor
-      if (despues.descuento) ajustes[despues.descuento.proveedorId] = (ajustes[despues.descuento.proveedorId] || 0) - despues.descuento.valor
-      for (const [provId, delta] of Object.entries(ajustes)) {
-        if (Math.abs(delta) < 1) continue
-        const { data: fac } = await supabase.from('facturas_proveedores').select('id, total_pendiente').eq('empresa_id', empresaId).eq('proveedor_id', provId).eq('estado', 'pendiente').limit(1)
-        if (fac?.[0]) {
-          const { error: e3 } = await supabase.from('facturas_proveedores').update({ total_pendiente: Number(fac[0].total_pendiente) + delta, updated_at: new Date().toISOString() }).eq('id', fac[0].id)
-          if (e3) throw e3
-        } else if (delta > 0) {
-          const { error: e3 } = await supabase.from('facturas_proveedores').insert({ empresa_id: empresaId, proveedor_id: provId, total_pendiente: delta, estado: 'pendiente' })
-          if (e3) throw e3
-        } else avisos.push(`A ${nombreProv(provId)} no se le debe nada: el descuento de ${$(-delta)} no se pudo aplicar`)
-      }
-
-      // Pérdida del negocio en Gastos: se ajusta el gasto que generó el cambio.
-      if (Math.abs(despues.gasto - antes.gasto) >= 1) {
-        let gastoId = null
-        if (antes.gasto > 0) {
-          const { data: g } = await supabase.from('gastos_admin').select('id').eq('empresa_id', empresaId).eq('categoria', 'Pérdida por calidad').eq('valor', antes.gasto)
-            .ilike('descripcion', `%(${n.sku}) x${Number(n.cantidad)}%`).order('created_at', { ascending: false }).limit(1)
-          gastoId = g?.[0]?.id || null
-          if (!gastoId) avisos.push('No se encontró el gasto de pérdida original; revíselo en Gastos')
-        }
-        const descripcion = `${nombre} (${n.sku}) x${cant}${n.motivo ? ' - ' + n.motivo : ''} · corregido`
-        if (gastoId && despues.gasto > 0) {
-          const { error: e4 } = await supabase.from('gastos_admin').update({ valor: despues.gasto, descripcion }).eq('id', gastoId)
-          if (e4) throw e4
-        } else if (gastoId) {
-          const { error: e4 } = await supabase.from('gastos_admin').delete().eq('id', gastoId)
-          if (e4) {
-            const { error: e5 } = await supabase.from('gastos_admin').update({ valor: 0, descripcion: descripcion + ' (anulado)' }).eq('id', gastoId)
-            if (e5) throw e5
-          }
-        } else if (despues.gasto > 0) {
-          const { error: e4 } = await supabase.from('gastos_admin').insert({ empresa_id: empresaId, fecha: n.fecha, categoria: 'Pérdida por calidad', descripcion, valor: despues.gasto, registrado_por: usuario.nombre })
-          if (e4) throw e4
-        }
-      }
-
-      const { error: e6 } = await supabase.from('correcciones').insert({
-        empresa_id: empresaId, tipo: 'cambio', referencia_id: n.id, motivo: motivo.trim(), usuario: usuario.nombre,
-        antes: { producto: nombre, resumen: resumen(n), tipo: n.tipo, cantidad: Number(n.cantidad), pendiente_reponer: !!n.pendiente_reponer, proveedor_id: n.proveedor_id, valor: n.valor },
-        despues: { producto: nombre, resumen: resumen(nuevo), tipo, cantidad: cant, pendiente_reponer: nuevo.pendiente_reponer, proveedor_id: nuevo.proveedor_id, valor: valorNuevo },
-      })
-      if (e6) throw e6
+    const firma = JSON.stringify([n.id, tipo, cant, nuevo.pendiente_reponer, nuevo.proveedor_id, valorNuevo, nuevo.destino, motivo.trim()])
+    const terminar = (r) => {
+      setGuardando(false)
+      if (!r.ok) { setError(r.mensaje); return }
       if (avisos.length) alert('La corrección quedó guardada. Revise: ' + avisos.join('; ') + '.')
       onListo()
-    } catch (e) {
-      setError('No se pudo guardar: ' + (e.message || e))
     }
-    setGuardando(false)
+    const sinLeer = () => { setGuardando(false); setError('No fue posible leer los datos (revise la señal). No se cambió nada: intente de nuevo.') }
+    const previa = await retomar('corregir_cambio', firma)
+    if (previa) { terminar(previa); return }
+    // Todo va en un solo envío: queda corregido completo o no cambia nada.
+    const pasos = [{
+      op: 'cambiar', tabla: 'novedades', donde: { id: n.id, empresa_id: empresaId, tipo: n.tipo, cantidad: n.cantidad, valor: n.valor ?? null, proveedor_id: n.proveedor_id ?? null },
+      minimo: 1, aviso: 'Este cambio fue modificado por otra persona. Actualice la pantalla y revise.',
+      valores: { tipo, cantidad: cant, pendiente_reponer: nuevo.pendiente_reponer, proveedor_id: nuevo.proveedor_id, valor: valorNuevo, destino: nuevo.destino ?? null, revisado: true },
+    }]
+
+    // Inventario: solo la diferencia, con la fecha del cambio.
+    const dif = despues.inv - antes.inv
+    if (Math.abs(dif) > 1e-9) pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: [{ empresa_id: empresaId, sku: n.sku, cantidad: Math.abs(dif), fecha: n.fecha, tipo_movimiento: dif > 0 ? 'salida' : 'entrada', referencia: 'Corrección de cambio' }] })
+
+    // Saldo con proveedores: se devuelve el descuento anterior y se aplica el nuevo.
+    const ajustes = {}
+    if (antes.descuento) ajustes[antes.descuento.proveedorId] = (ajustes[antes.descuento.proveedorId] || 0) + antes.descuento.valor
+    if (despues.descuento) ajustes[despues.descuento.proveedorId] = (ajustes[despues.descuento.proveedorId] || 0) - despues.descuento.valor
+    for (const [provId, delta] of Object.entries(ajustes)) {
+      if (Math.abs(delta) < 1) continue
+      const { data: fac, error: e } = await supabase.from('facturas_proveedores').select('id, total_pendiente').eq('empresa_id', empresaId).eq('proveedor_id', provId).eq('estado', 'pendiente').limit(1)
+      if (e) { sinLeer(); return }
+      const saldo = Number(fac?.[0]?.total_pendiente || 0) + delta
+      if (delta < 0 && saldo < 0) avisos.push(`Quedan ${$(-saldo)} a favor en el estado de cuenta de ${nombreProv(provId)}`)
+      pasos.push({ op: 'saldo_proveedor', empresa_id: empresaId, proveedor_id: provId, suma: delta })
+    }
+
+    // Pérdida del negocio en Gastos: se ajusta el gasto que generó el cambio.
+    if (Math.abs(despues.gasto - antes.gasto) >= 1) {
+      let gastoId = null
+      if (antes.gasto > 0) {
+        const { data: g, error: e } = await supabase.from('gastos_admin').select('id').eq('empresa_id', empresaId).eq('categoria', 'Pérdida por calidad').eq('valor', antes.gasto).eq('anulado', false)
+          .ilike('descripcion', `%(${n.sku}) x${Number(n.cantidad)}%`).order('created_at', { ascending: false }).limit(1)
+        if (e) { sinLeer(); return }
+        gastoId = g?.[0]?.id || null
+        if (!gastoId) avisos.push('No se encontró el gasto de pérdida original; revíselo en Gastos')
+      }
+      const descripcion = `${nombre} (${n.sku}) x${cant}${n.motivo ? ' - ' + n.motivo : ''} · corregido`
+      const gasto = (valores) => ({ op: 'cambiar', tabla: 'gastos_admin', donde: { id: gastoId, empresa_id: empresaId }, minimo: 1, aviso: 'No fue posible ajustar el gasto de pérdida de este cambio.', valores })
+      // El gasto no se borra: queda anulado, con quién y por qué.
+      if (gastoId && despues.gasto > 0) pasos.push(gasto({ valor: despues.gasto, descripcion }))
+      else if (gastoId) pasos.push(gasto({ anulado: true, anulado_por: usuario.nombre, anulado_motivo: motivo.trim() }))
+      else if (despues.gasto > 0) pasos.push({ op: 'crear', tabla: 'gastos_admin', filas: [{ empresa_id: empresaId, fecha: n.fecha, categoria: 'Pérdida por calidad', descripcion, valor: despues.gasto, registrado_por: usuario.nombre }] })
+    }
+
+    pasos.push({ op: 'crear', tabla: 'correcciones', filas: [{
+      empresa_id: empresaId, tipo: 'cambio', referencia_id: n.id, motivo: motivo.trim(), usuario: usuario.nombre,
+      antes: { producto: nombre, resumen: resumen(n), tipo: n.tipo, cantidad: Number(n.cantidad), pendiente_reponer: !!n.pendiente_reponer, proveedor_id: n.proveedor_id, valor: n.valor },
+      despues: { producto: nombre, resumen: resumen(nuevo), tipo, cantidad: cant, pendiente_reponer: nuevo.pendiente_reponer, proveedor_id: nuevo.proveedor_id, valor: valorNuevo },
+    }] })
+    terminar(await guardarOperacion({ tipo: 'corregir_cambio', firma, empresaId, usuario: usuario.nombre, pasos }))
   }
 
   // Anular: la base deshace todo junto (bodega, proveedor, gasto) y deja la fila en 0.

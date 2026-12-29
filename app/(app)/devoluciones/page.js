@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar } from '@/lib/operacion'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { puedeVerModulo } from '@/lib/permisos'
 import { detectorInterno } from '@/lib/inicio-datos'
@@ -119,47 +120,56 @@ export default function Devoluciones() {
     if (forma === 'devolver' && !cuentaId) { alert('Seleccione la cuenta de salida'); return }
     setGuardando(true)
     const empresaId = getEmpresaId()
-    const fallos = []
-    const { error } = await supabase.from('novedades').insert(items.map(i => ({
-      empresa_id: empresaId, fecha: hoy, sku: i.sku, cantidad: i.cantidad, tipo: 'devolucion_cliente', momento: 'en_bodega',
-      quien_registra: usuario.rol === 'auxiliar' ? 'bodega' : 'admin', revisado: true, motivo: 'Devolución de cliente',
-      cliente_id: cliente.id, nombre_cliente: cliente.nombre, precio: i.precio, valor: i.cantidad * i.precio,
-      fecha_lote: esProduccion ? (fechaLote || hoy) : null,
-    })))
-    if (error) { alert('No se pudo guardar: ' + error.message); setGuardando(false); return }
-    const { error: eInv } = await supabase.from('inventario_mov').insert(items.map(i => ({
-      empresa_id: empresaId, sku: i.sku, cantidad: i.cantidad, fecha: hoy, tipo_movimiento: 'entrada', referencia: `Devolucion de cliente: ${cliente.nombre}`,
-    })))
-    if (eInv) fallos.push('sumar al inventario')
-
-    let quedaDebiendo = debe
+    const firma = JSON.stringify([cliente.id, items.map(i => [i.sku, i.cantidad, i.precio]), forma, cuentaId, fechaLote, hoy])
+    const sinSenal = () => { setGuardando(false); alert('No fue posible leer los datos (revise la señal). No se guardó nada: intente de nuevo.') }
+    const terminar = (r, espejo) => {
+      setGuardando(false)
+      if (!r.ok) { alert(r.mensaje); if (r.anterior) { setCliente(null); cargar() } return }
+      invalidarPendientes()
+      setListo({ cliente: cliente.nombre, unidades, total, forma, quedaDebiendo: forma === 'credito' ? Math.max(0, debe - total) : debe, espejo })
+      setCliente(null)
+      cargar()
+    }
+    const previa = await retomar('devolucion', firma)
+    if (previa) { terminar(previa, null); return }
+    // Todo va en un solo envío: bodega, cartera o caja, y lo de la otra empresa.
+    const pasos = [
+      { op: 'crear', tabla: 'novedades', filas: items.map(i => ({
+        empresa_id: empresaId, fecha: hoy, sku: i.sku, cantidad: i.cantidad, tipo: 'devolucion_cliente', momento: 'en_bodega',
+        quien_registra: usuario.rol === 'auxiliar' ? 'bodega' : 'admin', revisado: true, motivo: 'Devolución de cliente',
+        cliente_id: cliente.id, nombre_cliente: cliente.nombre, precio: i.precio, valor: i.cantidad * i.precio,
+        fecha_lote: esProduccion ? (fechaLote || hoy) : null,
+      })) },
+      { op: 'crear', tabla: 'inventario_mov', filas: items.map(i => ({
+        empresa_id: empresaId, sku: i.sku, cantidad: i.cantidad, fecha: hoy, tipo_movimiento: 'entrada', referencia: `Devolucion de cliente: ${cliente.nombre}`,
+      })) },
+    ]
     if (forma === 'credito') {
       // Nota credito: paga primero lo mas viejo.
       let resta = total
       for (const f of deudaDe(cliente)) {
         if (resta <= 0.5) break
         const v = Math.min(resta, Number(f.saldo || 0))
-        const { error: eNc } = await supabase.rpc('nota_credito_cartera', { p_cartera_id: f.id, p_valor: v, p_fecha: hoy, p_nota: `Devolución de ${unidades} und`, p_usuario: usuario.nombre })
-        if (eNc) { fallos.push('descontar de la cartera: ' + eNc.message); break }
+        if (!(v > 0)) continue
+        pasos.push({ op: 'nota_credito', cartera_id: f.id, valor: v, fecha: hoy, nota: `Devolución de ${unidades} und`, usuario: usuario.nombre })
         resta -= v
       }
-      quedaDebiendo = Math.max(0, debe - total)
     } else {
-      const { error: eTes } = await supabase.from('movimientos_tesoreria').insert({
+      pasos.push({ op: 'crear', tabla: 'movimientos_tesoreria', filas: [{
         empresa_id: empresaId, cuenta_id: cuentaId, fecha: hoy, tipo: 'salida', monto: total,
         concepto: `Devolución a ${cliente.nombre}`, referencia_tipo: 'devolucion_cliente',
-      })
-      if (eTes) fallos.push('registrar la salida de la cuenta')
+      }] })
     }
 
     // La otra empresa del grupo: sale de su inventario y baja lo que le debe a esta.
     let espejo = null
     if (otraEmpresa) {
       espejo = { nombre: empresas.find(e => e.id === otraEmpresa)?.nombre, sinProducto: [] }
-      const [{ data: prodsOtra }, { data: provs }] = await Promise.all([
+      const [{ data: prodsOtra, error: eProds }, { data: provs, error: eProvs }] = await Promise.all([
         supabase.from('productos').select('id, sku, nombre, producto_espejo_id').eq('empresa_id', otraEmpresa),
         supabase.from('proveedores').select('id, nombre').eq('empresa_id', otraEmpresa),
       ])
+      if (eProds || eProvs) { sinSenal(); return }
       // El mismo producto en la otra empresa: primero por el vínculo de Maestros
       // (en cualquier dirección), y si no está ligado, por el nombre.
       const porNombre = Object.fromEntries((prodsOtra || []).map(p => [clave(p.nombre), p.sku]))
@@ -167,24 +177,13 @@ export default function Devoluciones() {
       const otraPorEspejo = Object.fromEntries((prodsOtra || []).filter(p => p.producto_espejo_id).map(p => [p.producto_espejo_id, p.sku]))
       const movs = []
       items.forEach(i => { const sku = otraPorEspejo[i.id] || otraPorId[i.producto_espejo_id] || porNombre[clave(i.nombre)]; if (sku) movs.push({ empresa_id: otraEmpresa, sku, cantidad: i.cantidad, fecha: hoy, tipo_movimiento: 'salida', referencia: `Devolucion a ${empresa.nombre}` }); else espejo.sinProducto.push(i.nombre) })
-      if (movs.length) { const { error: e } = await supabase.from('inventario_mov').insert(movs); if (e) fallos.push(`sacar del inventario de ${espejo.nombre}`) }
+      if (movs.length) pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: movs })
       const det = detectorInterno(empresas)
       const prov = (provs || []).find(p => det({ cliente_nombre: p.nombre, empresa_id: otraEmpresa }) === empresa.id)
-      if (prov) {
-        const { data: fac } = await supabase.from('facturas_proveedores').select('id, total_pendiente').eq('proveedor_id', prov.id).eq('estado', 'pendiente').eq('empresa_id', otraEmpresa).maybeSingle()
-        if (fac) {
-          const { error: e } = await supabase.from('facturas_proveedores').update({ total_pendiente: Math.max(0, Number(fac.total_pendiente || 0) - total), updated_at: new Date().toISOString() }).eq('id', fac.id)
-          if (e) fallos.push(`bajar lo que ${espejo.nombre} le debe a ${empresa.nombre}`)
-        }
-      } else espejo.sinProveedor = true
+      if (prov) pasos.push({ op: 'saldo_proveedor', empresa_id: otraEmpresa, proveedor_id: prov.id, suma: -total, tope_cero: true, crear: false })
+      else espejo.sinProveedor = true
     }
-
-    setGuardando(false)
-    invalidarPendientes()
-    if (fallos.length) alert('La devolución quedó guardada, pero falló: ' + fallos.join('; ') + '. Revísalo.')
-    setListo({ cliente: cliente.nombre, unidades, total, forma, quedaDebiendo, espejo })
-    setCliente(null)
-    cargar()
+    terminar(await guardarOperacion({ tipo: 'devolucion', firma, empresaId, usuario: usuario.nombre, pasos }), espejo)
   }
 
   if (!usuario) return null

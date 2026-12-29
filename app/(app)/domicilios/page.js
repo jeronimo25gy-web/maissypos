@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar } from '@/lib/operacion'
 import { puedeVerModulo } from '@/lib/permisos'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { PageHeader } from '@/components/ui'
@@ -127,12 +128,18 @@ export default function Domicilios() {
   }
 
   // Lo deja de ultimo en el rutero de esos dias de la ruta.
-  const agregarAlRutero = async (clienteId, rutaId, dias) => {
+  // Renglones del rutero para un cliente (se guardan junto con el pedido).
+  const filasRutero = async (clienteId, rutaId, dias) => {
     const empresaId = getEmpresaId()
+    const filas = []
     for (const d of dias) {
-      const { count } = await supabase.from('rutero').select('id', { count: 'exact', head: true }).eq('ruta_id', rutaId).eq('dia_semana', d).eq('empresa_id', empresaId)
-      await supabase.from('rutero').insert({ empresa_id: empresaId, cliente_id: clienteId, ruta_id: rutaId, dia_semana: d, orden: (count || 0) + 1 })
+      const { count, error } = await supabase.from('rutero').select('id', { count: 'exact', head: true }).eq('ruta_id', rutaId).eq('dia_semana', d).eq('empresa_id', empresaId)
+      if (error) return null
+      const { data: ya, error: eYa } = await supabase.from('rutero').select('id').eq('cliente_id', clienteId).eq('ruta_id', rutaId).eq('dia_semana', d).eq('empresa_id', empresaId).limit(1)
+      if (eYa) return null
+      if (!ya?.length) filas.push({ empresa_id: empresaId, cliente_id: clienteId, ruta_id: rutaId, dia_semana: d, orden: (count || 0) + 1 })
     }
+    return filas
   }
 
   // Mismo precio que vera el vendedor en Mi ruta: pactado del cliente, si no
@@ -207,34 +214,45 @@ export default function Domicilios() {
     if (!express && aRuta.activo && aRuta.dias.length === 0) { alert('Escoge qué días se le visita, o quita "Agregar a la ruta"'); return }
     setGuardando(true)
     const empresaId = getEmpresaId()
+    const firma = JSON.stringify([cliente?.id || nuevo, items, pedido, aRuta, total])
+    const terminar = (r) => {
+      setGuardando(false)
+      if (!r.ok) { alert(r.mensaje); if (r.anterior) cargarLista(); return }
+      limpiar()
+      if (!cliente || aRuta.activo) cargarTodo(); else cargarLista()
+    }
+    const previa = await retomar('tomar_domicilio', firma)
+    if (previa) { terminar(previa); return }
+    // Cliente, rutero, pedido y productos van en un solo envío.
+    const pasos = []
+    const deRuta = !express && aRuta.activo
     let c = cliente
     if (!c) {
       const datos = Object.fromEntries(Object.entries(nuevo).map(([k, v]) => [k, v.trim() || null]))
-      const deRuta = !express && aRuta.activo
-      const { data, error } = await supabase.from('clientes').insert({ ...datos, empresa_id: empresaId, ruta_id: deRuta ? pedido.ruta_id : null, vendedor_id: deRuta ? vendedorDe(pedido.ruta_id)?.id || null : null, estado: true, solo_domicilio: !deRuta })
-        .select('id, nombre, telefono, direccion, edificio, apto, barrio, ruta_id').single()
-      if (error) { setGuardando(false); alert('No se pudo crear el cliente: ' + error.message); return }
-      c = data
-    } else if (!express && aRuta.activo) {
-      await supabase.from('clientes').update({ solo_domicilio: false, ...(c.ruta_id ? {} : { ruta_id: pedido.ruta_id, vendedor_id: vendedorDe(pedido.ruta_id)?.id || null }) }).eq('id', c.id).eq('empresa_id', empresaId)
+      c = { ...datos, id: crypto.randomUUID() }
+      pasos.push({ op: 'crear', tabla: 'clientes', filas: [{ ...c, empresa_id: empresaId, ruta_id: deRuta ? pedido.ruta_id : null, vendedor_id: deRuta ? vendedorDe(pedido.ruta_id)?.id || null : null, estado: true, solo_domicilio: !deRuta }] })
+    } else if (deRuta) {
+      pasos.push({ op: 'cambiar', tabla: 'clientes', donde: { id: c.id, empresa_id: empresaId }, minimo: 1, valores: { solo_domicilio: false, ...(c.ruta_id ? {} : { ruta_id: pedido.ruta_id, vendedor_id: vendedorDe(pedido.ruta_id)?.id || null }) } })
     }
-    if (!express && aRuta.activo) await agregarAlRutero(c.id, pedido.ruta_id, aRuta.dias)
-    const { data: d, error } = await supabase.from('domicilios').insert({
-      empresa_id: empresaId, fecha: pedido.fecha, cliente_id: c.id, nombre_cliente: c.nombre,
+    if (deRuta) {
+      const filas = await filasRutero(c.id, pedido.ruta_id, aRuta.dias)
+      if (!filas) { setGuardando(false); alert('No fue posible leer el rutero (revise la señal). No se guardó nada: intente de nuevo.'); return }
+      pasos.push({ op: 'crear', tabla: 'rutero', filas })
+    }
+    const domicilioId = crypto.randomUUID()
+    pasos.push({ op: 'crear', tabla: 'domicilios', filas: [{
+      id: domicilioId, empresa_id: empresaId, fecha: pedido.fecha, cliente_id: c.id, nombre_cliente: c.nombre,
       telefono: c.telefono, direccion: direccionEntrega || c.direccion, edificio: c.edificio, apto: c.apto, barrio: c.barrio,
       tipo: pedido.tipo, km: express ? parseFloat(pedido.km) || null : null, domiciliario: express ? pedido.domiciliario.trim() || null : null,
       ruta_id: express ? null : pedido.ruta_id, vendedor_id: express ? null : vendedorDe(pedido.ruta_id)?.id || null,
       hora_limite: pedido.cuando === 'antes' ? pedido.hora : null, forma_pago: pedido.forma_pago,
       nota: [express && pedido.forma_pago === 'efectivo' && parseFloat(pedido.paga_con) > total ? `Paga con ${fmt(parseFloat(pedido.paga_con))}: llevar ${fmt(parseFloat(pedido.paga_con) - total)} de vueltas` : null, pedido.nota.trim()].filter(Boolean).join(' · ') || null,
       total, valor_domicilio: valorDomicilio, tomado_por: usuario?.nombre || null,
-    }).select('id').single()
-    if (error) { setGuardando(false); alert('No se pudo guardar: ' + error.message); return }
+    }] })
     const porSku = {}
     lineas.forEach(l => { const x = (porSku[l.sku] = porSku[l.sku] || { sku: l.sku, nombre: productos.find(p => p.sku === l.sku)?.nombre, cantidad: 0, subtotal: 0 }); x.cantidad += l.cantidad; x.subtotal += l.subtotal })
-    await supabase.from('domicilios_detalle').insert(Object.values(porSku).map(x => ({ ...x, domicilio_id: d.id, empresa_id: empresaId })))
-    setGuardando(false)
-    limpiar()
-    if (!cliente || aRuta.activo) cargarTodo(); else cargarLista()
+    pasos.push({ op: 'crear', tabla: 'domicilios_detalle', filas: Object.values(porSku).map(x => ({ ...x, domicilio_id: domicilioId, empresa_id: empresaId })) })
+    terminar(await guardarOperacion({ tipo: 'tomar_domicilio', firma, empresaId, usuario: usuario?.nombre, pasos }))
   }
 
   // Ticket del express: como el de Mi ruta, pero lo manda la oficina (al
@@ -274,6 +292,15 @@ export default function Domicilios() {
     const fecha = obtenerFechaActual()
     const total = Number(d.total)
     const det = (d.domicilios_detalle || []).filter(x => Number(x.cantidad) > 0)
+    const firma = JSON.stringify([d.id, forma, cuenta_id || null, !!llego, total])
+    const terminar = (r) => {
+      setGuardando(false)
+      if (!r.ok) { alert(r.mensaje); if (!r.anterior) return }
+      setEntrega(null)
+      cargarLista()
+    }
+    const previa = await retomar('entrega_express', firma)
+    if (previa) { terminar(previa); return }
     // Las existencias se consultan en el momento: las de la pantalla pueden ser viejas.
     let combos, faltan
     try {
@@ -290,34 +317,35 @@ export default function Domicilios() {
       setEntrega({ ...entrega, faltan, aviso: puedeSinExistencias && mismos ? 'El motivo debe tener al menos 5 caracteres.' : null })
       return
     }
-    const { data: venta, error } = await supabase.from('ventas_encab').insert({
-      empresa_id: empresaId, fecha, cliente_id: d.cliente_id, cliente_nombre: d.nombre_cliente, cliente_telefono: d.telefono || null,
-      cliente_direccion: [d.direccion, d.apto, d.barrio].filter(Boolean).join(', ') || null,
-      forma_pago: forma === 'credito' ? 'fiado' : forma, cuenta_id: forma === 'transferencia' ? (porVerificar ? null : cuenta_id) : forma === 'efectivo' ? efectivo.id : null,
-      total, valor_recibido: forma === 'efectivo' ? total : null, registrado_por: usuario?.nombre || null, estado: 'confirmada',
-      observaciones: `Domicilio express #${d.numero}${Number(d.valor_domicilio) > 0 ? ` · incluye domicilio ${fmt(d.valor_domicilio)}` : ''}${d.domiciliario ? ` · lo llevó ${d.domiciliario}` : ''}`,
-      ...(faltan.length ? { sin_existencias: `${faltan.map(textoFaltante).join('; ')}. Motivo: ${motivoSin}` } : {}),
-    }).select('id, numero').single()
-    if (error) { setGuardando(false); alert('No se pudo registrar la venta: ' + error.message); return }
-    await supabase.from('ventas_detalle').insert(det.map(x => ({ empresa_id: empresaId, venta_id: venta.id, sku: x.sku, cantidad: x.cantidad, precio_unitario: Number(x.subtotal || 0) / Number(x.cantidad), descuento: 0, subtotal: Number(x.subtotal || 0) })))
-    const { error: eInv } = await supabase.from('inventario_mov').insert(salidasInventario(det, combos).map(x => ({ empresa_id: empresaId, sku: x.sku, cantidad: x.cantidad, fecha, tipo_movimiento: 'salida' })))
-    if (eInv) alert('La venta quedó, pero no se descontó el inventario: ' + eInv.message)
+    // La entrega, la venta, el inventario y la plata van en un solo envío.
+    const ventaId = crypto.randomUUID()
+    const crear = (tabla, filas, como) => ({ op: 'crear', tabla, filas, ...(como ? { como } : {}) })
+    const pasos = [
+      { op: 'cambiar', tabla: 'domicilios', donde: { id: d.id, empresa_id: empresaId, estado: 'pendiente' }, minimo: 1, aviso: 'Este domicilio ya no está pendiente. Actualice la lista.',
+        valores: { estado: 'entregado', venta_encab_id: ventaId, forma_pago: forma, resuelto_at: new Date().toISOString() } },
+      crear('ventas_encab', [{
+        id: ventaId, empresa_id: empresaId, fecha, cliente_id: d.cliente_id, cliente_nombre: d.nombre_cliente, cliente_telefono: d.telefono || null,
+        cliente_direccion: [d.direccion, d.apto, d.barrio].filter(Boolean).join(', ') || null,
+        forma_pago: forma === 'credito' ? 'fiado' : forma, cuenta_id: forma === 'transferencia' ? (porVerificar ? null : cuenta_id) : forma === 'efectivo' ? efectivo.id : null,
+        total, valor_recibido: forma === 'efectivo' ? total : null, registrado_por: usuario?.nombre || null, estado: 'confirmada',
+        observaciones: `Domicilio express #${d.numero}${Number(d.valor_domicilio) > 0 ? ` · incluye domicilio ${fmt(d.valor_domicilio)}` : ''}${d.domiciliario ? ` · lo llevó ${d.domiciliario}` : ''}`,
+        ...(faltan.length ? { sin_existencias: `${faltan.map(textoFaltante).join('; ')}. Motivo: ${motivoSin}` } : {}),
+      }], 'v0'),
+      crear('ventas_detalle', det.map(x => ({ empresa_id: empresaId, venta_id: ventaId, sku: x.sku, cantidad: x.cantidad, precio_unitario: Number(x.subtotal || 0) / Number(x.cantidad), descuento: 0, subtotal: Number(x.subtotal || 0) }))),
+      crear('inventario_mov', salidasInventario(det, combos).map(x => ({ empresa_id: empresaId, sku: x.sku, cantidad: x.cantidad, fecha, tipo_movimiento: 'salida', referencia: 'Venta mostrador CV-{{v0}}' }))),
+    ]
     if (forma === 'credito') {
-      await supabase.from('cartera_fiados').insert({ empresa_id: empresaId, venta_id: venta.id, cliente_id: d.cliente_id, nombre_cliente: d.nombre_cliente, valor_original: total, saldo: total, fecha_fiado: fecha, estado: 'pendiente' })
+      pasos.push(crear('cartera_fiados', [{ empresa_id: empresaId, venta_id: ventaId, cliente_id: d.cliente_id, nombre_cliente: d.nombre_cliente, valor_original: total, saldo: total, fecha_fiado: fecha, estado: 'pendiente' }]))
     } else if (porVerificar) {
       const limite = new Date(new Date(fecha + 'T12:00:00').getTime() + 3 * 864e5).toLocaleDateString('en-CA')
-      const { error: eTr } = await supabase.from('transferencias_ruta').insert({
+      pasos.push(crear('transferencias_ruta', [{
         empresa_id: empresaId, fecha, valor: total, estado: 'por_verificar', fecha_limite: limite, origen: 'domicilio',
-        referencia: `Domicilio #${d.numero} ${d.nombre_cliente || ''}`.trim(), cuenta_id: cuenta_id || null, venta_encab_id: venta.id, registrado_por: usuario?.nombre || null,
-      })
-      if (eTr) alert('La venta quedó, pero no se pudo dejar la transferencia por verificar: ' + eTr.message)
+        referencia: `Domicilio #${d.numero} ${d.nombre_cliente || ''}`.trim(), cuenta_id: cuenta_id || null, venta_encab_id: ventaId, registrado_por: usuario?.nombre || null,
+      }]))
     } else {
-      await supabase.from('movimientos_tesoreria').insert({ empresa_id: empresaId, cuenta_id: forma === 'efectivo' ? efectivo.id : cuenta_id, fecha, tipo: 'entrada', monto: total, concepto: `Domicilio express #${d.numero} · ${d.nombre_cliente}`, referencia_tipo: 'venta', referencia_id: venta.id })
+      pasos.push(crear('movimientos_tesoreria', [{ empresa_id: empresaId, cuenta_id: forma === 'efectivo' ? efectivo.id : cuenta_id, fecha, tipo: 'entrada', monto: total, concepto: `Domicilio express #${d.numero} · ${d.nombre_cliente}`, referencia_tipo: 'venta', referencia_id: ventaId }]))
     }
-    await supabase.from('domicilios').update({ estado: 'entregado', venta_encab_id: venta.id, forma_pago: forma, resuelto_at: new Date().toISOString() }).eq('id', d.id).eq('empresa_id', empresaId)
-    setGuardando(false)
-    setEntrega(null)
-    cargarLista()
+    terminar(await guardarOperacion({ tipo: 'entrega_express', firma, empresaId, usuario: usuario?.nombre, pasos }))
   }
 
   const noSePudoExpress = async (d) => {
@@ -350,15 +378,20 @@ export default function Domicilios() {
     const porSku = {}
     lineas.forEach(l => { const x = (porSku[l.sku] = porSku[l.sku] || { cantidad: 0, subtotal: 0 }); x.cantidad += l.cantidad; x.subtotal += l.subtotal })
     const antes = (d.domicilios_detalle || []).map(x => `${x.cantidad} ${x.nombre || x.sku}`).join(', ')
-    for (const x of d.domicilios_detalle || []) {
-      const nuevo = porSku[x.sku]
-      if (!nuevo) await supabase.from('domicilios_detalle').delete().eq('id', x.id).eq('empresa_id', empresaId)
-      else await supabase.from('domicilios_detalle').update({ cantidad: nuevo.cantidad, subtotal: nuevo.subtotal }).eq('id', x.id).eq('empresa_id', empresaId)
-    }
     const total = Object.values(porSku).reduce((s, x) => s + x.subtotal, 0) + Number(d.valor_domicilio || 0)
-    const { error } = await supabase.from('domicilios').update({ total, nota: [d.nota, `Ajustado: antes ${antes}`].filter(Boolean).join(' · ') }).eq('id', d.id).eq('empresa_id', empresaId)
+    const firma = JSON.stringify([d.id, porSku])
+    const cambio = 'Este domicilio cambió mientras lo ajustaba. Actualice la lista y revise.'
+    const r = (await retomar('ajustar_domicilio', firma)) || await guardarOperacion({
+      tipo: 'ajustar_domicilio', firma, empresaId, usuario: usuario?.nombre,
+      pasos: [
+        { op: 'cambiar', tabla: 'domicilios', donde: { id: d.id, empresa_id: empresaId, estado: 'pendiente' }, minimo: 1, aviso: cambio, valores: { total, nota: [d.nota, `Ajustado: antes ${antes}`].filter(Boolean).join(' · ') } },
+        ...(d.domicilios_detalle || []).map(x => porSku[x.sku]
+          ? { op: 'cambiar', tabla: 'domicilios_detalle', donde: { id: x.id, empresa_id: empresaId }, minimo: 1, aviso: cambio, valores: { cantidad: porSku[x.sku].cantidad, subtotal: porSku[x.sku].subtotal } }
+          : { op: 'quitar', tabla: 'domicilios_detalle', donde: { id: x.id, empresa_id: empresaId }, minimo: 1, aviso: cambio }),
+      ],
+    })
     setGuardando(false)
-    if (error) { alert('No se pudo ajustar: ' + error.message); return }
+    if (!r.ok) { alert(r.mensaje); return }
     setAjuste(null)
     cargarLista()
   }

@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
 import { puedeAnular } from '@/lib/permisos'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar } from '@/lib/operacion'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { calcularStockPorSku } from '@/lib/inventario-helpers'
 import { cargarPromos, promoVigente, precioConPromo, armarLineas } from '@/lib/promociones'
@@ -195,6 +196,18 @@ export default function RegistrarVenta({ usuario, onVerComprobante, onCierre }) 
     }
     if (forma === 'efectivo' && pago.recibido && recibido < total) { alert('Lo recibido es menos que el total.'); return }
     setGuardando(true)
+    // Si el envío anterior se quedó sin respuesta, primero se aclara ese.
+    const firma = JSON.stringify([fechaHoy, partes.map(x => [x.empresa.id, x.total, x.items.map(({ p, n }) => [p.sku, n, p.precio, anterior[`${x.empresa.id}:${p.sku}`] || ''])]), pago, cliente?.id || null, esEmpleado, empleadoId, observaciones])
+    const terminar = (r) => {
+      setGuardando(false)
+      if (!r.ok) { alert(r.mensaje); if (r.anterior) { limpiar(); cargar() } return }
+      const v = r.resultado.v0 || {}
+      setListo({ total, forma, vueltas: forma === 'efectivo' && recibido > total ? recibido - total : 0, venta: { id: v.id, numero: v.numero, empresa: partes[0].empresa }, partes: partes.length })
+      limpiar()
+      cargar()
+    }
+    const previa = await retomar('venta_mostrador', firma)
+    if (previa) { terminar(previa); return }
     // Existencias del momento: las de la pantalla pueden ser viejas. Lo que no
     // hay no se vende; Gerencia puede seguir con un motivo (en la planta, quien
     // registra, porque la producción del día se anota por tandas).
@@ -223,88 +236,68 @@ export default function RegistrarVenta({ usuario, onVerComprobante, onCierre }) 
     const empleadoSel = empleados.find(m => m.id === empleadoId)
     const nombreEmpresa = (id) => empresas.find(x => x.id === id)?.nombre || 'la otra empresa'
     const cuentaSel = empresas.flatMap(e => e.cuentas.map(c => ({ ...c, empresa_id: e.id, empresaNombre: e.nombre }))).find(c => c.id === pago.cuenta)
-    const registradas = []
-    const fallos = []
-    for (const x of partes) {
-      const e = x.empresa
+    // Las ventas de las dos empresas, con su inventario, lotes, caja o cartera,
+    // van en un solo envío: queda todo registrado o no queda nada.
+    const pasos = []
+    partes.forEach((x, i) => {
+      const e = x.empresa, v = `v${i}`, ventaId = crypto.randomUUID()
+      const crear = (tabla, filas, como) => { if (filas.length) pasos.push({ op: 'crear', tabla, filas, ...(como ? { como } : {}) }) }
       let cli = clienteEn(e.id)
       // Credito: la cartera es de cada empresa; si el cliente no existe alla, se crea igual.
       if (forma === 'fiado' && !cli) {
-        const { data: nuevo, error } = await supabase.from('clientes').insert({ empresa_id: e.id, nombre: cliente.nombre, telefono: cliente.telefono || null, nit: cliente.nit || null, direccion: cliente.direccion || null, apto: cliente.apto || null, barrio: cliente.barrio || null, estado: true, solo_domicilio: true })
-          .select('id, nombre, telefono, nit, direccion, apto, barrio, empresa_id, dias_credito, cupo_credito').single()
-        if (error) { fallos.push(`crear el cliente en ${e.nombre}`); continue }
-        cli = nuevo
+        cli = { id: crypto.randomUUID(), empresa_id: e.id, nombre: cliente.nombre, telefono: cliente.telefono || null, nit: cliente.nit || null, direccion: cliente.direccion || null, apto: cliente.apto || null, barrio: cliente.barrio || null, estado: true, solo_domicilio: true }
+        crear('clientes', [cli])
       }
       const efectivo = e.cuentas.find(c => c.tipo === 'efectivo' && c.mostrador) || e.cuentas.find(c => c.tipo === 'efectivo')
       const cuentaVenta = forma === 'efectivo' ? efectivo?.id : forma === 'transferencia' && !porVerificar && cuentaSel?.empresa_id === e.id ? cuentaSel.id : null
-      const { data: venta, error } = await supabase.from('ventas_encab').insert({
-        empresa_id: e.id, fecha: fechaHoy, grupo_id: grupo,
+      crear('ventas_encab', [{
+        id: ventaId, empresa_id: e.id, fecha: fechaHoy, grupo_id: grupo,
         cliente_id: cli?.id || null, cliente_nombre: forma === 'nomina' ? empleados.find(m => m.id === empleadoId)?.nombre || null : (cliente?.nombre || null),
         empleado_id: esEmpleado && empleadoId ? empleadoId : null, es_empleado: esEmpleado,
         cliente_documento: cliente?.nit || null, cliente_telefono: cliente?.telefono || null,
         cliente_direccion: cliente ? [cliente.direccion, cliente.apto, cliente.barrio].filter(Boolean).join(', ') || null : null,
-        forma_pago: forma, cuenta_id: cuentaVenta, total: x.total,
+        forma_pago: forma, cuenta_id: cuentaVenta || null, total: x.total,
         valor_recibido: forma === 'efectivo' ? (partes.length > 1 ? x.total : recibido || x.total) : null,
         observaciones: [observaciones.trim(), partes.length > 1 ? `Venta mixta con ${partes.filter(o => o !== x).map(o => o.empresa.nombre).join(', ')}` : null,
           forma === 'nomina' && empleadoSel && empleadoSel.empresa_id !== e.id ? `Descontado en la nómina de ${nombreEmpresa(empleadoSel.empresa_id)}: por cobrar entre empresas` : null].filter(Boolean).join(' · ') || null,
         registrado_por: usuario?.nombre || null, estado: 'confirmada',
         ...(faltan[e.id] ? { sin_existencias: `${faltan[e.id].map(textoFaltante).join('; ')}. Motivo: ${motivoSin}` } : {}),
-      }).select('id, numero').single()
-      if (error) { fallos.push(`la venta de ${e.nombre} (${error.message})`); continue }
-      registradas.push({ ...venta, empresa: e })
+      }], v)
       // Detalle por producto (las promos quedan dentro del subtotal; el comprobante las vuelve a partir).
       const det = x.items.map(({ p, n }) => {
         const sub = armarLineas(p, n, p.promo).reduce((s, l) => s + l.subtotal, 0)
-        return { empresa_id: e.id, venta_id: venta.id, sku: p.sku, cantidad: n, precio_unitario: Math.round((sub / n) * 100) / 100, descuento: 0, subtotal: sub }
+        return { empresa_id: e.id, venta_id: ventaId, sku: p.sku, cantidad: n, precio_unitario: Math.round((sub / n) * 100) / 100, descuento: 0, subtotal: sub }
       })
-      const { error: eDet } = await supabase.from('ventas_detalle').insert(det)
-      if (eDet) fallos.push(`el detalle de ${e.nombre}`)
+      crear('ventas_detalle', det)
       // Los combos no tienen existencias: sale del inventario cada producto que llevan.
-      const { error: eInv } = await supabase.from('inventario_mov').insert(salidasInventario(det, e.combos).map(d => ({ empresa_id: e.id, sku: d.sku, cantidad: d.cantidad, fecha: fechaHoy, tipo_movimiento: 'salida', referencia: `Venta mostrador CV-${String(venta.numero).padStart(8, '0')}` })))
-      if (eInv) fallos.push(`el inventario de ${e.nombre}`)
-      if (e.produce) {
-        const filasLote = x.items.filter(({ p }) => conLote(p) && !e.combos[p.sku]).flatMap(({ p, n }) => repartoDe(e, p.sku, n).map(r => ({ empresa_id: e.id, venta_id: venta.id, sku: p.sku, fecha_lote: r.fecha, cantidad: r.cantidad })))
-        if (filasLote.length) {
-          const { error: eLote } = await supabase.from('lotes_salida').insert(filasLote)
-          if (eLote) fallos.push('el lote de salida de cada producto')
-        }
-      }
+      crear('inventario_mov', salidasInventario(det, e.combos).map(d => ({ empresa_id: e.id, sku: d.sku, cantidad: d.cantidad, fecha: fechaHoy, tipo_movimiento: 'salida', referencia: `Venta mostrador CV-{{${v}}}` })))
+      if (e.produce) crear('lotes_salida', x.items.filter(({ p }) => conLote(p) && !e.combos[p.sku]).flatMap(({ p, n }) => repartoDe(e, p.sku, n).map(r => ({ empresa_id: e.id, venta_id: ventaId, sku: p.sku, fecha_lote: r.fecha, cantidad: r.cantidad }))))
       if (forma === 'fiado') {
         const fechaPago = cli?.dias_credito > 0 ? new Date(new Date(fechaHoy + 'T12:00:00').getTime() + cli.dias_credito * 864e5).toLocaleDateString('en-CA') : null
-        const { error: eCar } = await supabase.from('cartera_fiados').insert({ empresa_id: e.id, venta_id: venta.id, cliente_id: cli.id, nombre_cliente: cli.nombre, valor_original: x.total, saldo: x.total, fecha_fiado: fechaHoy, fecha_pago: fechaPago, estado: 'pendiente' })
-        if (eCar) fallos.push(`la cartera de ${e.nombre}`)
+        crear('cartera_fiados', [{ empresa_id: e.id, venta_id: ventaId, cliente_id: cli.id, nombre_cliente: cli.nombre, valor_original: x.total, saldo: x.total, fecha_fiado: fechaHoy, fecha_pago: fechaPago, estado: 'pendiente' }])
       } else if (forma === 'nomina') {
         // El descuento queda en la empresa del empleado (es la que le paga la nómina).
-        const { error: eCon } = await supabase.from('consumos_empleado').insert(det.map(d => ({ empresa_id: empleadoSel?.empresa_id || e.id, empleado_id: empleadoId, venta_id: venta.id, fecha: fechaHoy, sku: d.sku, cantidad: d.cantidad, valor_unitario: d.precio_unitario, valor: d.subtotal })))
-        if (eCon) fallos.push('el descuento de nómina')
+        crear('consumos_empleado', det.map(d => ({ empresa_id: empleadoSel?.empresa_id || e.id, empleado_id: empleadoId, venta_id: ventaId, fecha: fechaHoy, sku: d.sku, cantidad: d.cantidad, valor_unitario: d.precio_unitario, valor: d.subtotal })))
       } else if (porVerificar) {
         // Transferencia que todavía no se ve en el banco: va a Cartera › Transferencias.
         const limite = new Date(new Date(fechaHoy + 'T12:00:00').getTime() + 3 * 864e5).toLocaleDateString('en-CA')
-        const { error: eTr } = await supabase.from('transferencias_ruta').insert({
+        crear('transferencias_ruta', [{
           empresa_id: e.id, fecha: fechaHoy, valor: x.total, estado: 'por_verificar', fecha_limite: limite, origen: 'mostrador',
-          referencia: `Mostrador CV-${String(venta.numero || 0).padStart(8, '0')}${cliente?.nombre ? ' ' + cliente.nombre : ''}`,
-          cuenta_id: cuentaSel?.empresa_id === e.id ? cuentaSel.id : null, venta_encab_id: venta.id, registrado_por: usuario?.nombre || null,
-        })
-        if (eTr) fallos.push(`la transferencia por verificar de ${e.nombre}`)
+          referencia: `Mostrador CV-{{${v}}}${cliente?.nombre ? ' ' + cliente.nombre : ''}`,
+          cuenta_id: cuentaSel?.empresa_id === e.id ? cuentaSel.id : null, venta_encab_id: ventaId, registrado_por: usuario?.nombre || null,
+        }])
       } else {
         // Efectivo: una sola caja fisica, pero cada empresa registra lo suyo.
         // Transferencia a la cuenta de la otra empresa: queda por trasladar.
         const porTrasladar = forma === 'transferencia' && cuentaSel?.empresa_id !== e.id
-        const { error: eTes } = await supabase.from('movimientos_tesoreria').insert({
-          empresa_id: e.id, cuenta_id: porTrasladar ? null : cuentaVenta, fecha: fechaHoy, tipo: 'entrada', monto: x.total,
+        crear('movimientos_tesoreria', [{
+          empresa_id: e.id, cuenta_id: porTrasladar ? null : cuentaVenta || null, fecha: fechaHoy, tipo: 'entrada', monto: x.total,
           concepto: porTrasladar ? `Venta de mostrador · llegó a ${cuentaSel?.nombre} de ${cuentaSel?.empresaNombre}: por trasladar` : 'Venta de mostrador',
-          referencia_tipo: 'venta', referencia_id: venta.id,
-        })
-        if (eTes) fallos.push(`la caja de ${e.nombre}`)
+          referencia_tipo: 'venta', referencia_id: ventaId,
+        }])
       }
-    }
-    setGuardando(false)
-    if (fallos.length) alert('La venta quedó, pero falló: ' + fallos.join(', ') + '. Revísalo antes de cerrar el día.')
-    if (registradas.length) {
-      setListo({ total, forma, vueltas: forma === 'efectivo' && recibido > total ? recibido - total : 0, venta: registradas[0], partes: registradas.length })
-      limpiar()
-      cargar()
-    }
+    })
+    terminar(await guardarOperacion({ tipo: 'venta_mostrador', firma, empresaId: partes[0].empresa.id, usuario: usuario?.nombre, pasos }))
   }
 
   // Anular (solo Gerencia): devuelve el producto a bodega, saca la plata de la
@@ -313,43 +306,55 @@ export default function RegistrarVenta({ usuario, onVerComprobante, onCierre }) 
     const { grupo, motivo } = anulando
     if (!motivo.trim()) { alert('Escribe por qué se anula.'); return }
     setGuardando(true)
-    for (const v of grupo) {
-      if (v.forma_pago === 'fiado') {
-        const { data: cf } = await supabase.from('cartera_fiados').select('id, saldo, valor_original').eq('venta_id', v.id).eq('empresa_id', v.empresa_id).maybeSingle()
-        if (cf && Number(cf.saldo) < Number(cf.valor_original)) { setGuardando(false); alert('Ese crédito ya tiene abonos: arréglalo primero en Cartera.'); return }
-      }
+    const firma = JSON.stringify([grupo.map(v => v.id), motivo.trim()])
+    const terminar = (r) => {
+      setGuardando(false)
+      if (!r.ok) { alert(r.mensaje); if (!r.anterior) return }
+      setAnulando(null)
+      cargar()
     }
+    const previa = await retomar('anular_venta', firma)
+    if (previa) { terminar(previa); return }
+    const parar = (m) => { setGuardando(false); alert(m) }
+    const sinLeer = 'No fue posible leer la venta (revise la señal). No se anuló nada: intente de nuevo.'
+    const pasos = []
     for (const v of grupo) {
-      const ref = `Anulación venta CV-${String(v.numero).padStart(8, '0')}`
-      await supabase.from('ventas_encab').update({ estado: 'anulada', anulada_por: usuario?.nombre || null, anulada_at: new Date().toISOString(), motivo_anulacion: motivo.trim() }).eq('id', v.id).eq('empresa_id', v.empresa_id)
+      const cv = `CV-${String(v.numero).padStart(8, '0')}`, ref = `Anulación venta ${cv}`
+      pasos.push({ op: 'cambiar', tabla: 'ventas_encab', donde: { id: v.id, empresa_id: v.empresa_id, estado: 'confirmada' }, minimo: 1, aviso: `La venta ${cv} ya estaba anulada.`,
+        valores: { estado: 'anulada', anulada_por: usuario?.nombre || null, anulada_at: new Date().toISOString(), motivo_anulacion: motivo.trim() } })
       // Vuelve a bodega exactamente lo que salió con la venta (un combo, por lo que llevaba ese día).
-      const { data: salio } = await supabase.from('inventario_mov').select('sku, cantidad').eq('empresa_id', v.empresa_id).eq('tipo_movimiento', 'salida').eq('referencia', `Venta mostrador CV-${String(v.numero).padStart(8, '0')}`)
+      const { data: salio, error: eSal } = await supabase.from('inventario_mov').select('sku, cantidad').eq('empresa_id', v.empresa_id).eq('tipo_movimiento', 'salida').eq('referencia', `Venta mostrador ${cv}`)
+      if (eSal) { parar(sinLeer); return }
       const det = salio?.length ? salio : salidasInventario(v.ventas_detalle || [], empresas.find(x => x.id === v.empresa_id)?.combos)
-      if (det.length) await supabase.from('inventario_mov').insert(det.map(d => ({ empresa_id: v.empresa_id, sku: d.sku, cantidad: d.cantidad, fecha: fechaHoy, tipo_movimiento: 'entrada', referencia: ref })))
-      await supabase.from('lotes_salida').delete().eq('venta_id', v.id).eq('empresa_id', v.empresa_id)
+      pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: det.map(d => ({ empresa_id: v.empresa_id, sku: d.sku, cantidad: d.cantidad, fecha: fechaHoy, tipo_movimiento: 'entrada', referencia: ref })) })
+      pasos.push({ op: 'quitar', tabla: 'lotes_salida', donde: { venta_id: v.id, empresa_id: v.empresa_id } })
       if (v.forma_pago === 'fiado') {
-        await supabase.from('cartera_fiados').update({ estado: 'anulado', saldo: 0 }).eq('venta_id', v.id).eq('empresa_id', v.empresa_id)
+        const { data: cf, error: eCf } = await supabase.from('cartera_fiados').select('id, saldo, valor_original').eq('venta_id', v.id).eq('empresa_id', v.empresa_id).maybeSingle()
+        if (eCf) { parar(sinLeer); return }
+        const conAbonos = 'Ese crédito ya tiene abonos: arréglelo primero en Cartera.'
+        if (cf && Number(cf.saldo) < Number(cf.valor_original)) { parar(conAbonos); return }
+        if (cf) pasos.push({ op: 'cambiar', tabla: 'cartera_fiados', donde: { id: cf.id, saldo: cf.saldo }, valores: { estado: 'anulado', saldo: 0 }, minimo: 1, aviso: conAbonos })
       } else if (v.forma_pago === 'nomina') {
-        await supabase.from('consumos_empleado').delete().eq('venta_id', v.id)
+        pasos.push({ op: 'quitar_consumo', venta_id: v.id })
       } else {
+        const salida = (m) => ({ empresa_id: v.empresa_id, cuenta_id: m.cuenta_id, fecha: fechaHoy, tipo: 'salida', monto: m.monto, concepto: `${ref} · ${motivo.trim()}`, referencia_tipo: 'anulacion_venta', referencia_id: v.id })
         // Transferencia por verificar: se quita; si ya se había marcado Llegó, se saca del banco.
-        const { data: trs } = await supabase.from('transferencias_ruta').select('id, estado').eq('venta_encab_id', v.id).eq('empresa_id', v.empresa_id)
+        const { data: trs, error: eTrs } = await supabase.from('transferencias_ruta').select('id, estado').eq('venta_encab_id', v.id).eq('empresa_id', v.empresa_id)
+        if (eTrs) { parar(sinLeer); return }
         for (const tr of trs || []) {
-          if (tr.estado === 'por_verificar' || tr.estado === 'cargada') await supabase.from('transferencias_ruta').delete().eq('id', tr.id).eq('empresa_id', v.empresa_id)
+          if (tr.estado === 'por_verificar' || tr.estado === 'cargada') pasos.push({ op: 'quitar', tabla: 'transferencias_ruta', donde: { id: tr.id, empresa_id: v.empresa_id }, minimo: 1, aviso: `La transferencia de la venta ${cv} ya se cargó a un empleado: arréglela primero en Cartera, Transferencias.` })
           else {
-            const { data: mt } = await supabase.from('movimientos_tesoreria').select('cuenta_id, monto').eq('referencia_id', tr.id).eq('tipo', 'entrada').eq('empresa_id', v.empresa_id)
-            for (const m of mt || []) await supabase.from('movimientos_tesoreria').insert({ empresa_id: v.empresa_id, cuenta_id: m.cuenta_id, fecha: fechaHoy, tipo: 'salida', monto: m.monto, concepto: `${ref} · ${motivo.trim()}`, referencia_tipo: 'anulacion_venta', referencia_id: v.id })
+            const { data: mt, error: eMt } = await supabase.from('movimientos_tesoreria').select('cuenta_id, monto').eq('referencia_id', tr.id).eq('tipo', 'entrada').eq('empresa_id', v.empresa_id)
+            if (eMt) { parar(sinLeer); return }
+            pasos.push({ op: 'crear', tabla: 'movimientos_tesoreria', filas: (mt || []).map(salida) })
           }
         }
-        const { data: movs } = await supabase.from('movimientos_tesoreria').select('cuenta_id, monto').eq('referencia_id', v.id).eq('tipo', 'entrada').eq('empresa_id', v.empresa_id)
-        for (const m of movs || []) {
-          await supabase.from('movimientos_tesoreria').insert({ empresa_id: v.empresa_id, cuenta_id: m.cuenta_id, fecha: fechaHoy, tipo: 'salida', monto: m.monto, concepto: `${ref} · ${motivo.trim()}`, referencia_tipo: 'anulacion_venta', referencia_id: v.id })
-        }
+        const { data: movs, error: eMov } = await supabase.from('movimientos_tesoreria').select('cuenta_id, monto').eq('referencia_id', v.id).eq('tipo', 'entrada').eq('empresa_id', v.empresa_id)
+        if (eMov) { parar(sinLeer); return }
+        pasos.push({ op: 'crear', tabla: 'movimientos_tesoreria', filas: (movs || []).map(salida) })
       }
     }
-    setGuardando(false)
-    setAnulando(null)
-    cargar()
+    terminar(await guardarOperacion({ tipo: 'anular_venta', firma, empresaId: grupo[0].empresa_id, usuario: usuario?.nombre, pasos }))
   }
 
   // ---------- vista ----------

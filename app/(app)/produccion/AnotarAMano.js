@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar } from '@/lib/operacion'
 import { puedeVerModulo, puedeAnular } from '@/lib/permisos'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { calcularStockPorSku } from '@/lib/inventario-helpers'
@@ -109,23 +110,26 @@ export default function AnotarAMano() {
   const cerrarDia = async () => {
     setGuardandoCierre(true)
     const empresaId = getEmpresaId()
+    const firma = JSON.stringify([fecha, cerrando])
+    const pasos = []
     for (const mp of materiasCochada()) {
       const nuevo = parseFloat(cerrando[mp.id]) || 0
       const actual = bultosRegistrados(mp.id)
       if (Math.abs(nuevo - actual) < 0.001) continue
-      for (const c of cochadasDia.filter(x => !x.anulada && x.materia_prima_id === mp.id)) {
-        await supabase.from('produccion_cochadas').update({ anulada: true, anulada_por: usuario.nombre }).eq('id', c.id).eq('empresa_id', empresaId)
+      // Si se pusieron más, se anota lo que faltaba. Si fueron menos, se anulan
+      // las cochadas anotadas (solo Gerencia) y queda una con el total.
+      const poner = nuevo > actual ? nuevo - actual : nuevo
+      if (nuevo < actual) {
+        cochadasDia.filter(x => !x.anulada && x.materia_prima_id === mp.id).forEach(c => pasos.push(pasoAnularCochada(c)))
+        pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: [{ empresa_id: empresaId, sku: mp.sku, cantidad: actual, fecha, tipo_movimiento: 'entrada', referencia: `Cochada anulada: ${mp.nombre}` }] })
       }
-      if (actual > 0) await supabase.from('inventario_mov').insert({ empresa_id: empresaId, sku: mp.sku, cantidad: actual, fecha, tipo_movimiento: 'entrada', referencia: `Cochada anulada: ${mp.nombre}` })
-      if (nuevo > 0) {
-        const { error } = await supabase.from('produccion_cochadas').insert({ empresa_id: empresaId, fecha, materia_prima_id: mp.id, cantidad: nuevo, registrado_por: usuario.nombre })
-        if (error) { alert('No se pudo guardar el maíz: ' + error.message); setGuardandoCierre(false); return }
-        await supabase.from('inventario_mov').insert({ empresa_id: empresaId, sku: mp.sku, cantidad: nuevo, fecha, tipo_movimiento: 'salida', referencia: `Cochada: ${mp.nombre} puesto en produccion` })
-      }
+      if (poner > 0) pasos.push(...pasosCochada(mp, poner))
     }
-    const { error } = await supabase.from('produccion_dias').upsert({ empresa_id: empresaId, fecha, cerrado_at: new Date().toISOString(), cerrado_por: usuario.nombre }, { onConflict: 'empresa_id,fecha' })
+    const cierre = { cerrado_at: new Date().toISOString(), cerrado_por: usuario.nombre }
+    pasos.push(dia ? { op: 'cambiar', tabla: 'produccion_dias', donde: { id: dia.id, empresa_id: empresaId }, minimo: 1, valores: cierre } : { op: 'crear', tabla: 'produccion_dias', filas: [{ empresa_id: empresaId, fecha, ...cierre }] })
+    const r = (await retomar('cerrar_produccion', firma)) || await guardarOperacion({ tipo: 'cerrar_produccion', firma, empresaId, usuario: usuario.nombre, pasos })
     setGuardandoCierre(false)
-    if (error) { alert('No se pudo cerrar el día: ' + error.message); return }
+    if (!r.ok) { alert(r.mensaje); if (r.anterior) cargarLotesDelDia(); return }
     cargarLotesDelDia()
   }
 
@@ -142,20 +146,19 @@ export default function AnotarAMano() {
     return Object.values(productosMap).filter(p => p.consumo_por_cochada && ids.has(p.id))
   }
 
+  const pasosCochada = (mp, cantidad) => [
+    { op: 'crear', tabla: 'produccion_cochadas', filas: [{ empresa_id: getEmpresaId(), fecha, materia_prima_id: mp.id, cantidad, registrado_por: usuario.nombre }] },
+    { op: 'crear', tabla: 'inventario_mov', filas: [{ empresa_id: getEmpresaId(), sku: mp.sku, cantidad, fecha, tipo_movimiento: 'salida', referencia: `Cochada: ${mp.nombre} puesto en produccion` }] },
+  ]
+  const pasoAnularCochada = (c) => ({ op: 'cambiar', tabla: 'produccion_cochadas', donde: { id: c.id, empresa_id: getEmpresaId(), anulada: false }, valores: { anulada: true, anulada_por: usuario.nombre }, minimo: 1, aviso: 'Esa cochada ya estaba anulada. Actualice la pantalla.' })
+
   const registrarCochada = async (mp) => {
     const cantidad = parseFloat(cochadaCant[mp.id])
     if (!(cantidad > 0)) { alert('Ingresa cuantos bultos se pusieron'); return }
     setRegistrandoCochada(true)
-    const empresaId = getEmpresaId()
-    const { error } = await supabase.from('produccion_cochadas').insert({
-      empresa_id: empresaId, fecha, materia_prima_id: mp.id, cantidad, registrado_por: usuario.nombre,
-    })
-    if (error) { alert('Error: ' + error.message); setRegistrandoCochada(false); return }
-    const { error: errMov } = await supabase.from('inventario_mov').insert({
-      empresa_id: empresaId, sku: mp.sku, cantidad, fecha, tipo_movimiento: 'salida',
-      referencia: `Cochada: ${mp.nombre} puesto en produccion`,
-    })
-    if (errMov) alert('La cochada se guardo, pero no se pudo descontar del inventario: ' + errMov.message)
+    const firma = JSON.stringify([fecha, mp.id, cantidad])
+    const r = (await retomar('cochada', firma)) || await guardarOperacion({ tipo: 'cochada', firma, empresaId: getEmpresaId(), usuario: usuario.nombre, pasos: pasosCochada(mp, cantidad) })
+    if (!r.ok) { alert(r.mensaje); setRegistrandoCochada(false); if (r.anterior) cargarLotesDelDia(); return }
     setCochadaCant({ ...cochadaCant, [mp.id]: '' })
     setRegistrandoCochada(false)
     cargarLotesDelDia()
@@ -180,15 +183,14 @@ export default function AnotarAMano() {
     const mp = productosMap[c.materia_prima_id]
     if (!confirm(`¿Anular la cochada de ${c.cantidad} bultos de ${mp?.nombre || 'materia prima'}? Se devuelve al inventario.`)) return
     const empresaId = getEmpresaId()
-    const { error } = await supabase.from('produccion_cochadas')
-      .update({ anulada: true, anulada_por: usuario.nombre }).eq('id', c.id).eq('empresa_id', empresaId)
-    if (error) { alert('Error: ' + error.message); return }
-    if (mp) {
-      await supabase.from('inventario_mov').insert({
+    const r = (await retomar('anular_cochada', c.id)) || await guardarOperacion({ tipo: 'anular_cochada', firma: c.id, empresaId, usuario: usuario.nombre, pasos: [
+      pasoAnularCochada(c),
+      mp && { op: 'crear', tabla: 'inventario_mov', filas: [{
         empresa_id: empresaId, sku: mp.sku, cantidad: c.cantidad, fecha: c.fecha, tipo_movimiento: 'entrada',
         referencia: `Cochada anulada: ${mp.nombre}`,
-      })
-    }
+      }] },
+    ] })
+    if (!r.ok) { alert(r.mensaje); if (!r.anterior) return }
     cargarLotesDelDia()
   }
 
@@ -215,6 +217,17 @@ export default function AnotarAMano() {
   const guardar = async () => {
     const entradas = Object.entries(cantidades).filter(([, v]) => parseFloat(v) > 0)
     if (entradas.length === 0) { alert('Ingresa la cantidad producida de al menos una fórmula'); return }
+    const firma = JSON.stringify([fecha, entradas, muestrasPeso, operarioId, observaciones])
+    const terminar = (r) => {
+      setGuardando(false)
+      if (!r.ok) { alert(r.mensaje); if (r.anterior) cargarLotesDelDia(); return }
+      setCantidades({})
+      setMuestrasPeso({})
+      setObservaciones('')
+      cargarLotesDelDia()
+    }
+    const previa = await retomar('produccion', firma)
+    if (previa) { terminar(previa); return }
 
     const consumoPorSku = {}
     for (const [formulaId, cant] of entradas) {
@@ -248,26 +261,21 @@ export default function AnotarAMano() {
 
     // Si ese día ya tiene producción anotada, lo nuevo se suma a ese mismo
     // registro: es el mismo lote del día, no uno nuevo.
+    // Lote, cantidades, inventario y muestras van en un solo envío.
+    const pasos = []
     let lote = lotesHoy.find(l => l.fecha === fecha) || null
     if (lote) {
       const cambios = {}
       if (operarioId && !lote.operario_id) cambios.operario_id = operarioId
       if (observaciones) cambios.observaciones = [lote.observaciones, observaciones].filter(Boolean).join(' · ')
-      if (Object.keys(cambios).length) await supabase.from('produccion_lotes').update(cambios).eq('id', lote.id).eq('empresa_id', empresaId)
+      if (Object.keys(cambios).length) pasos.push({ op: 'cambiar', tabla: 'produccion_lotes', donde: { id: lote.id, empresa_id: empresaId }, valores: cambios })
     } else {
-      const { data: nuevo, error: errLote } = await supabase.from('produccion_lotes').insert({
-        empresa_id: empresaId, fecha, operario_id: operarioId || null, observaciones: observaciones || null,
-      }).select().single()
-      if (errLote) { alert('Error: ' + errLote.message); setGuardando(false); return }
-      lote = nuevo
+      lote = { id: crypto.randomUUID() }
+      pasos.push({ op: 'crear', tabla: 'produccion_lotes', filas: [{ id: lote.id, empresa_id: empresaId, fecha, operario_id: operarioId || null, observaciones: observaciones || null }] })
     }
-
-    const { error: errDetalle } = await supabase.from('produccion_detalle').insert(
-      entradas.map(([formulaId, cant]) => ({
-        empresa_id: empresaId, lote_id: lote.id, formula_id: formulaId, cantidad_producida: parseFloat(cant),
-      }))
-    )
-    if (errDetalle) { alert('No se pudo guardar la producción: ' + errDetalle.message); setGuardando(false); return }
+    pasos.push({ op: 'crear', tabla: 'produccion_detalle', filas: entradas.map(([formulaId, cant]) => ({
+      empresa_id: empresaId, lote_id: lote.id, formula_id: formulaId, cantidad_producida: parseFloat(cant),
+    })) })
 
     const movimientos = []
     for (const [formulaId, cant] of entradas) {
@@ -300,10 +308,7 @@ export default function AnotarAMano() {
         })
       }
     }
-    if (movimientos.length > 0) {
-      const { error: errMov } = await supabase.from('inventario_mov').insert(movimientos)
-      if (errMov) alert('El lote se guardó, pero no se pudo actualizar el inventario: ' + errMov.message)
-    }
+    pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: movimientos })
 
     const muestrasAInsertar = []
     const fueraDeRango = []
@@ -326,10 +331,9 @@ export default function AnotarAMano() {
         fueraDeRango.push({ nombre: producto.nombre, promedio, estandar, desviacion })
       }
     }
-    if (muestrasAInsertar.length > 0) {
-      await supabase.from('produccion_muestras_peso').insert(muestrasAInsertar)
-    }
-    if (fueraDeRango.length > 0) {
+    pasos.push({ op: 'crear', tabla: 'produccion_muestras_peso', filas: muestrasAInsertar })
+    const r = await guardarOperacion({ tipo: 'produccion', firma, empresaId, usuario: usuario.nombre, pasos })
+    if (r.ok && fueraDeRango.length > 0) {
       const detalle = fueraDeRango.map(f =>
         `${f.nombre}: ${f.promedio.toFixed(0)}g promedio vs ${f.estandar.toFixed(0)}g estandar (${f.desviacion > 0 ? '+' : ''}${f.desviacion.toFixed(1)}%)`
       ).join('\n')
@@ -340,11 +344,7 @@ export default function AnotarAMano() {
       })
     }
 
-    setCantidades({})
-    setMuestrasPeso({})
-    setObservaciones('')
-    setGuardando(false)
-    cargarLotesDelDia()
+    terminar(r)
   }
 
   if (!usuario) return null
