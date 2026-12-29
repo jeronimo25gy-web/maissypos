@@ -15,6 +15,7 @@ import InputDinero from '@/components/InputDinero'
 import Exportar from '@/components/Exportar'
 import { abrirPdf } from '@/lib/exportar'
 import Pagados from './Pagados'
+import EntreEmpresas from './EntreEmpresas'
 import CampoFecha from '@/components/CampoFecha'
 import BuscarCliente from '@/components/BuscarCliente'
 import { paginado } from '../../../lib/paginar'
@@ -81,12 +82,13 @@ export default function Cartera() {
   useDestino('estado', (v) => { if (['vencidos', 'atrasados', 'semana'].includes(v)) { setVista('pendientes'); setEstadoFiltro(v); mostrarFila('cartera-buscar', 500, 'start') } })
   // Lo que esta empresa le debe a la otra del grupo (factura de proveedor pendiente).
   const [debemosGrupo, setDebemosGrupo] = useState(null)
-  useEffect(() => {
+  const cargarDebemosGrupo = () => {
     if (vista !== 'grupo') return
     supabase.from('facturas_proveedores').select('total_pendiente, proveedores!inner(nombre, empresa_grupo_id)')
       .eq('empresa_id', getEmpresaId()).eq('estado', 'pendiente').not('proveedores.empresa_grupo_id', 'is', null)
       .then(({ data }) => setDebemosGrupo((data || []).filter(f => Number(f.total_pendiente) > 0).map(f => ({ nombre: f.proveedores?.nombre, valor: Number(f.total_pendiente) }))))
-  }, [vista])
+  }
+  useEffect(cargarDebemosGrupo, [vista])
   const [fiados, setFiados] = useState([])
   const [cargando, setCargando] = useState(true)
   const [marcandoId, setMarcandoId] = useState(null)
@@ -837,24 +839,11 @@ export default function Cartera() {
 
         {vista === 'historial' && <Pagados hoy={hoy} empresa={empresa} />}
 
-        {vista === 'grupo' && (() => {
-          const nosDeben = deGrupo.reduce((s, f) => s + (f.saldo || 0), 0)
-          const debemos = (debemosGrupo || []).reduce((s, f) => s + f.valor, 0)
-          const neto = nosDeben - debemos
-          return (
-            <section className="flex flex-col gap-3">
-              <div className="grid gap-3 grid-cols-1 sm:grid-cols-3">
-                {kpi('Nos deben', pesos(nosDeben), gruposGrupo.map(g => g.nombre).join(', ') || 'Nada pendiente', nosDeben ? C.verde : null)}
-                {kpi('Les debemos', debemosGrupo == null ? '…' : pesos(debemos), (debemosGrupo || []).map(f => f.nombre).join(', ') || (debemosGrupo ? 'Nada pendiente' : ''), debemos ? C.rojo : null)}
-                {kpi('Neto', debemosGrupo == null ? '…' : (neto < 0 ? '−' : '') + pesos(Math.abs(neto)), neto > 0 ? 'A favor de esta empresa' : neto < 0 ? 'A favor de la otra empresa' : 'Están a paz y salvo', neto < 0 ? C.rojo : neto > 0 ? C.verde : null)}
-              </div>
-              {gruposGrupo.length > 0
-                ? <div className="grid gap-3 md:grid-cols-2 items-start">{gruposGrupo.map(g => tarjetaCliente(g, false))}</div>
-                : <div className="bg-white rounded-[18px] p-6 text-center" style={{ color: C.gris }}>Las otras empresas del grupo no le deben nada a esta.</div>}
-              {debemos > 0 && <p className="text-[13px]" style={{ color: C.gris }}>Lo que esta empresa debe se paga en Compras, en el proveedor de la otra empresa.</p>}
-            </section>
-          )
-        })()}
+        {vista === 'grupo' && (
+          <EntreEmpresas usuario={usuario} onCambio={() => { cargarDebemosGrupo(); cargarFiados() }} producto={deGrupo.reduce((t, f) => t + (f.saldo || 0), 0)} debemosProducto={debemosGrupo?.reduce((t, f) => t + f.valor, 0)}>
+            {gruposGrupo.length > 0 && <div className="grid gap-3 md:grid-cols-2 items-start">{gruposGrupo.map(g => tarjetaCliente(g, false))}</div>}
+          </EntreEmpresas>
+        )}
 
         {vista === 'pendientes' && (
           <div className="flex flex-col gap-2.5">

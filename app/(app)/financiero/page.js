@@ -10,7 +10,6 @@ import { useDestino } from '@/lib/destino'
 import { PageHeader } from '@/components/ui'
 import Exportar from '@/components/Exportar'
 import Obligaciones from './Obligaciones'
-import EntreEmpresas from './EntreEmpresas'
 import RutasCanales, { ResumenCanales } from './Canales'
 import Arqueo, { cargarArqueos, arqueoAlDia } from './Arqueo'
 import { cargarEmpresa, cargarResultado, cargarCaja, cargarFlujo, cargarMetas, moverPlata, guardarMeta, mesAnterior } from '@/lib/finanzas'
@@ -32,7 +31,7 @@ const PILL = { gris: [C.suave, C.gris], ambar: [C.ambarF, C.ambar], verde: [C.ve
 const Pill = ({ tono = 'gris', children }) => <span className="inline-flex items-center text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap" style={{ background: PILL[tono][0], color: PILL[tono][1] }}>{children}</span>
 const leer = (t) => { let x = String(t || '').trim(); if (x.includes(',')) x = x.replace(/\./g, '').replace(',', '.'); else x = x.replace(/\.(?=\d{3}(\D|$))/g, ''); return Number(x) }
 
-const TABS = [['res', 'Resultado del mes'], ['canales', 'Rutas y canales'], ['caja', 'Caja y bancos'], ['flujo', 'Flujo'], ['obligaciones', 'Obligaciones'], ['entre', 'Entre empresas'], ['metas', 'Metas y comisiones']]
+const TABS = [['res', 'Resultado del mes'], ['canales', 'Rutas y canales'], ['caja', 'Caja y bancos'], ['flujo', 'Flujo'], ['obligaciones', 'Obligaciones'], ['metas', 'Metas y comisiones']]
 
 export default function Finanzas() {
   const router = useRouter()
@@ -158,7 +157,7 @@ export default function Finanzas() {
                 style={tab === id ? { background: C.tinta, color: '#fff' } : { color: C.gris }}>{n}</button>
             ))}
           </div>
-          {!['obligaciones', 'entre'].includes(tab) && <label className="flex items-center gap-2 text-sm font-bold ml-auto">Mes
+          {tab !== 'obligaciones' && <label className="flex items-center gap-2 text-sm font-bold ml-auto">Mes
             <CampoMes value={mes} max={hoy.slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} className="h-10 rounded-xl border-2 px-2 bg-white" style={{ borderColor: C.linea }} />
           </label>}
         </div>
@@ -168,7 +167,6 @@ export default function Finanzas() {
         {tab === 'caja' && <Caja caja={caja} usuario={usuario} recargar={cargar} />}
         {tab === 'flujo' && <Flujo flujo={flujo} caja={caja} mes={mes} />}
         {tab === 'obligaciones' && <Obligaciones caja={caja} usuario={usuario} recargar={cargar} />}
-        {tab === 'entre' && <EntreEmpresas usuario={usuario} />}
         {tab === 'metas' && <Metas metas={metas} mes={mes} recargar={cargar} />}
       </div>
     </div>
