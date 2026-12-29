@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { inicioDelRol } from '@/lib/navegacion'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar, leer } from '@/lib/operacion'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { crearAlertaAdmin } from '@/lib/alertas-admin'
 import { puedeVerModulo, puedeAnular } from '@/lib/permisos'
@@ -13,7 +14,7 @@ import { PageHeader } from '@/components/ui'
 import { verSoporte } from '@/lib/soportes'
 import ComprobantesTransferencia, { totalesComprobantes, comprobanteDesdeFila, comprobanteEditable, sincronizarPagoTransferencia, ligarPagosConComprobantes, unirPagoAComprobante, comprobantePropioDePago, REF_INCLUYE } from '@/components/ComprobantesTransferencia'
 import InputDinero from '@/components/InputDinero'
-import { proveedorParaReponer, anotarDiferenciaReliquidacion } from '@/lib/inventario-helpers'
+import { proveedorParaReponer, filasDiferenciaReliquidacion } from '@/lib/inventario-helpers'
 import { ordenarPorDespacho } from '@/lib/orden-productos'
 import { cargarPromos, promoVigente, precioConPromo, precioSinTicket, valorPorGrupo, ticketsPorSku } from '@/lib/promociones'
 import CampoFecha from '@/components/CampoFecha'
@@ -729,57 +730,6 @@ export default function Liquidacion() {
     return igual ? [`La de ${$(parseFloat(c.valor))} anotada aparte tiene el mismo valor que: ${(igual.referencia || '').split(' · ')[0]}.`] : []
   })
 
-  // Pagos de créditos guardados en un intento anterior de esta misma liquidación.
-  // Se leen antes de borrar y su efecto en Cartera se revierte solo si el borrado
-  // de liquidaciones_fiados quedó hecho: si no, al guardar otra vez se revertiría
-  // dos veces el mismo pago.
-  const leerPagosFiadosPrevios = async (despachoId, fecha, empresaId) => {
-    const { data, error } = await supabase
-      .from('liquidaciones_fiados')
-      .select('cartera_fiados_id, valor')
-      .eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId)
-      .eq('tipo', 'pago_fiado')
-    return { pagos: data || [], error }
-  }
-  const revertirPagosFiados = async (pagosPrevios, empresaId) => {
-    // Un crédito puede tener varios pagos: se suman y se revierte una vez por crédito.
-    const porCredito = {}
-    ;(pagosPrevios || []).forEach(pp => { if (pp.cartera_fiados_id) porCredito[pp.cartera_fiados_id] = (porCredito[pp.cartera_fiados_id] || 0) + Number(pp.valor || 0) })
-    await Promise.all(Object.entries(porCredito).map(async ([id, valor]) => {
-      const { data: cf } = await supabase.from('cartera_fiados').select('saldo, valor_original').eq('id', id).eq('empresa_id', empresaId).single()
-      if (cf) {
-        const saldoRevertido = Math.min(cf.valor_original, (cf.saldo || 0) + valor)
-        await supabase.from('cartera_fiados').update({ saldo: saldoRevertido, estado: 'pendiente', fecha_pagado: null }).eq('id', id).eq('empresa_id', empresaId)
-      }
-    }))
-  }
-
-  // Borra lo que se guardó antes de esta liquidación para volver a guardarlo.
-  // Devuelve lo que no se pudo borrar (se reintenta una vez): si algo queda sin
-  // borrar, NO se vuelve a guardar encima, porque quedaría doble (préstamos en
-  // ruta, productos y consumo que van a la nómina, gastos, créditos...).
-  // Las compras pagadas en ruta no se borran: el inventario no admite borrar
-  // movimientos, así que al guardar solo se anota la diferencia.
-  // Los cambios (novedades) tampoco se pueden borrar en la base: al guardar solo
-  // se reporta lo que falte.
-  const borrarLiquidacionPrevia = async (despachoId, fecha, empresaId) => {
-    const delDia = (tabla) => () => supabase.from(tabla).delete().eq('despacho_id', despachoId).eq('fecha', fecha).eq('empresa_id', empresaId)
-    let pendientes = [
-      ['productos devueltos', delDia('liquidaciones')],
-      ['resumen de caja', delDia('liquidaciones_detalle')],
-      ['créditos y abonos', delDia('liquidaciones_fiados')],
-      ['gastos y préstamos en ruta', delDia('liquidaciones_gastos')],
-      ['descuentos', delDia('liquidaciones_descuentos')],
-      ['obsequios', delDia('obsequios')],
-      ['consumo propio', delDia('consumos_empleado')],
-    ]
-    for (let intento = 0; intento < 2 && pendientes.length > 0; intento++) {
-      const res = await Promise.all(pendientes.map(([, borrar]) => Promise.resolve(borrar()).then(r => r, e => ({ error: e }))))
-      pendientes = pendientes.filter((_, i) => res[i]?.error)
-    }
-    return pendientes.map(([nombre]) => nombre)
-  }
-
   // ¿Ya se pagó la nómina de la quincena de esta ruta al vendedor? Los
   // descuadres, préstamos en ruta y productos se leen por fecha: si la quincena
   // ya está pagada, lo que se corrija no le llega a esa nómina.
@@ -856,14 +806,20 @@ export default function Liquidacion() {
   const guardarLiquidacion = async () => {
     if (guardandoRef.current) return
     guardandoRef.current = true
-    try { await guardarLiquidacionUnaVez() } finally { guardandoRef.current = false }
+    try { await guardarLiquidacionUnaVez() } catch (e) { setGuardando(false); alert(e.message) } finally { guardandoRef.current = false }
   }
+  // Avisos de lo que quedó por revisar, para mostrarlos cuando la base confirme.
+  const avisosRef = useRef([])
   const guardarLiquidacionUnaVez = async () => {
+    const firma = JSON.stringify([despachoSel.id, grupoDespachoIds, devoluciones, cambios, efectivo, cruce, provCruce, comprobantes, fiados, pagosFiados, gastos, descuentos, obsequios, consumoPropio, mercEnviada, transRecibidas.map(t => t.id)])
+    // Si el guardado anterior se quedó sin respuesta, primero se aclara ese.
+    setGuardando(true)
+    const previa = await retomar('liquidacion', firma)
+    if (previa) { await terminarGuardado(previa); return }
+    setGuardando(false)
     // Confirmada = solo lectura: para corregirla hay que reabrirla (queda registrado).
-    {
-      const { data: est } = await supabase.from('despachos_encab').select('estado').eq('id', despachoSel.id).eq('empresa_id', getEmpresaId()).maybeSingle()
-      if (est?.estado === 'liquidado') { alert('Esta liquidación está confirmada. Para corregirla hay que reabrirla.'); return }
-    }
+    const est = await leer(supabase.from('despachos_encab').select('estado').eq('id', despachoSel.id).eq('empresa_id', getEmpresaId()).maybeSingle())
+    if (est?.estado === 'liquidado') { alert('Esta liquidación está confirmada. Para corregirla hay que reabrirla.'); return }
     const sinValor = comprobantes.filter(c => comprobanteEditable(c, usuario?.rol === 'admin') && c.estado === 'por_verificar' && !parseFloat(c.valor))
     if (sinValor.length > 0) {
       alert('Cada transferencia por verificar necesita su valor.')
@@ -910,9 +866,9 @@ export default function Liquidacion() {
     // El cruce no puede ser mayor que lo que se le debe al proveedor (sin
     // contar el cruce que esta misma liquidacion ya tenia guardado).
     if (totalCruce() > 0 && !cruceSinCambio()) {
-      const [{ data: fac }, { data: previo }] = await Promise.all([
-        supabase.from('facturas_proveedores').select('total_pendiente').eq('proveedor_id', proveedorCruce()).eq('estado', 'pendiente').eq('empresa_id', getEmpresaId()),
-        supabase.from('abonos_proveedores').select('valor').eq('despacho_id', despachoSel.id).eq('empresa_id', getEmpresaId()),
+      const [fac, previo] = await Promise.all([
+        leer(supabase.from('facturas_proveedores').select('total_pendiente').eq('proveedor_id', proveedorCruce()).eq('estado', 'pendiente').eq('empresa_id', getEmpresaId())),
+        leer(supabase.from('abonos_proveedores').select('valor').eq('despacho_id', despachoSel.id).eq('empresa_id', getEmpresaId())),
       ])
       const deuda = (fac || []).reduce((t, f) => t + Number(f.total_pendiente || 0), 0) + (previo || []).reduce((t, a) => t + Number(a.valor || 0), 0)
       if (totalCruce() > deuda + 0.5 && !confirm(`El cruce (${'$' + totalCruce().toLocaleString('es-CO')}) es mayor que lo que se le debe a ${nombreProvCruce()} (${'$' + Math.max(0, deuda).toLocaleString('es-CO')}). Quedan ${'$' + (totalCruce() - Math.max(0, deuda)).toLocaleString('es-CO')} a favor de la empresa en su estado de cuenta. ¿Seguir?`)) {
@@ -945,9 +901,9 @@ export default function Liquidacion() {
     // Dos personas liquidando la misma ruta: la que guarda de ultimas reemplaza
     // todo lo que guardo la otra. Se avisa si alguien la guardo despues de
     // que se abrio en esta pantalla.
+    const actual = await leer(supabase.from('liquidaciones_detalle').select('created_at')
+      .eq('despacho_id', despachoSel.id).eq('fecha', despachoSel.fecha).eq('empresa_id', getEmpresaId()).maybeSingle())
     {
-      const { data: actual } = await supabase.from('liquidaciones_detalle').select('created_at')
-        .eq('despacho_id', despachoSel.id).eq('fecha', despachoSel.fecha).eq('empresa_id', getEmpresaId()).maybeSingle()
       if (actual?.created_at && actual.created_at !== guardadaAlAbrir) {
         const hora = new Date(actual.created_at).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' })
         if (!confirm(`Esta liquidación fue guardada desde otro equipo a las ${hora}, después de que usted la abrió. Si guarda, se reemplaza lo que se registró allí (créditos, abonos, efectivo y gastos).\n\nPara ver lo guardado, cancele y abra de nuevo la liquidación. ¿Desea reemplazarla de todas formas?`)) return
@@ -958,26 +914,40 @@ export default function Liquidacion() {
     const fecha = despachoSel.fecha
     const empresaId = getEmpresaId()
 
+    // Todo se arma aquí y se manda en un solo envío: queda la liquidación
+    // completa (o su corrección) o no cambia nada de lo que había.
+    const idsGrupo = grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id]
+    const deEsta = { despacho_id: despachoSel.id, fecha, empresa_id: empresaId }
+    const avisos = []
+    const pasos = []
+    const crear = (tabla, filas) => { if (filas.length) pasos.push({ op: 'crear', tabla, filas }) }
+    const cambiar = (tabla, donde, valores, mas = {}) => pasos.push({ op: 'cambiar', tabla, donde, valores, ...mas })
+    const quitar = (tabla, donde, mas = {}) => pasos.push({ op: 'quitar', tabla, donde, ...mas })
+
     // Lo que había antes de rehacerla, para que el inventario solo cambie en
     // lo que de verdad cambió la devolución (ver lib/inventario-helpers).
-    const { data: liqPrevia, error: errLiqPrevia } = await supabase.from('liquidaciones').select('sku, devuelto, created_at')
-      .eq('despacho_id', despachoSel.id).eq('fecha', fecha).eq('empresa_id', empresaId)
-    const { pagos: pagosPrevios, error: errPagosPrevios } = await leerPagosFiadosPrevios(despachoSel.id, fecha, empresaId)
-    if (errLiqPrevia || errPagosPrevios) {
-      setGuardando(false)
-      alert('No se pudo leer lo guardado antes de esta liquidación (revise la señal). No se cambió nada: guarde otra vez.')
-      return
-    }
-    // Primero se borra lo de antes; si algo no se pudo borrar, no se guarda
-    // encima (quedaría doble) y se avisa para guardar otra vez.
-    const sinBorrar = await borrarLiquidacionPrevia(despachoSel.id, fecha, empresaId)
-    if (!sinBorrar.includes('créditos y abonos')) await revertirPagosFiados(pagosPrevios, empresaId)
-    if (sinBorrar.length > 0) {
-      setGuardando(false)
-      alert(`No se pudo borrar lo guardado antes en: ${sinBorrar.join(', ')}. Para no dejar nada repetido no se guardó la liquidación: revise la señal y guarde otra vez.`)
-      return
-    }
+    const [liqPrevia, pagosPrevios] = await Promise.all([
+      leer(supabase.from('liquidaciones').select('sku, devuelto, created_at').eq('despacho_id', despachoSel.id).eq('fecha', fecha).eq('empresa_id', empresaId)),
+      leer(supabase.from('liquidaciones_fiados').select('cartera_fiados_id, valor').eq('despacho_id', despachoSel.id).eq('fecha', fecha).eq('empresa_id', empresaId).eq('tipo', 'pago_fiado')),
+    ])
 
+    // 1. Se quita lo guardado antes. Las compras pagadas en ruta y los cambios
+    // no se quitan: más abajo se anota solo la diferencia.
+    // Si otra persona la guardó mientras tanto, no se reemplaza lo de ella.
+    quitar('liquidaciones_detalle', { ...deEsta, ...(actual ? { created_at: actual.created_at } : {}) }, actual ? { minimo: 1, aviso: 'Otra persona guardó esta liquidación mientras usted la enviaba. Ábrala de nuevo para ver lo que quedó.' } : {})
+    ;['liquidaciones', 'liquidaciones_fiados', 'liquidaciones_gastos', 'liquidaciones_descuentos', 'obsequios', 'consumos_empleado'].forEach(t => quitar(t, deEsta))
+    // Los abonos de antes vuelven al saldo de cada crédito.
+    const devuelto = {}
+    pagosPrevios.forEach(pp => { if (pp.cartera_fiados_id) devuelto[pp.cartera_fiados_id] = (devuelto[pp.cartera_fiados_id] || 0) + Number(pp.valor || 0) })
+    Object.entries(devuelto).forEach(([id, valor]) => { if (valor > 0) pasos.push({ op: 'abono_credito', cartera_id: id, empresa_id: empresaId, valor: -valor }) })
+    // El saldo que tendrá un crédito en ese punto del envío.
+    const saldoDe = (c) => devuelto[c.id] ? Math.min(Number(c.valor_original), Number(c.saldo || 0) + devuelto[c.id]) : Number(c.saldo || 0)
+    const COLS = 'id, nombre_cliente, cliente_id, saldo, valor_original, fecha_fiado, estado, despacho_id'
+    const devueltos = Object.keys(devuelto).length ? await leer(supabase.from('cartera_fiados').select(COLS).in('id', Object.keys(devuelto)).eq('empresa_id', empresaId)) : []
+    // Pendientes de la empresa más los que este envío vuelve a dejar pendientes.
+    const conDevueltos = (lista, sirve = () => true) => [...lista, ...devueltos.filter(d => sirve(d) && !lista.some(c => c.id === d.id))].filter(c => saldoDe(c) > 0)
+
+    // 2. Productos
     const registros = lineasMezcladas().map(l => ({
       empresa_id: empresaId,
       fecha,
@@ -991,460 +961,307 @@ export default function Liquidacion() {
       efectivo_esperado: l.efectivoEsperado,
       efectivo_real: parseFloat(efectivo || 0)
     }))
+    crear('liquidaciones', registros)
+    const devueltoNuevo = {}
+    registros.forEach(r => { devueltoNuevo[r.sku] = (devueltoNuevo[r.sku] || 0) + Number(r.devuelto || 0) })
+    crear('inventario_mov', await filasDiferenciaReliquidacion({
+      empresaId, despachoId: despachoSel.id, fecha, previos: liqPrevia, nuevos: devueltoNuevo,
+      referencia: `Reliquidación · ${(despachoSel._rutasNombres || [despachoSel.rutas?.nombre]).filter(Boolean).join(' + ') || 'ruta'} ${fecha}`,
+    }))
 
-    const { error } = await supabase.from('liquidaciones').insert(registros)
-    if (!error) {
-      const fallos = []
-      const devueltoNuevo = {}
-      registros.forEach(r => { devueltoNuevo[r.sku] = (devueltoNuevo[r.sku] || 0) + Number(r.devuelto || 0) })
-      const errInv = await anotarDiferenciaReliquidacion({
-        empresaId, despachoId: despachoSel.id, fecha, previos: liqPrevia || [], nuevos: devueltoNuevo,
-        referencia: `Reliquidación · ${(despachoSel._rutasNombres || [despachoSel.rutas?.nombre]).filter(Boolean).join(' + ') || 'ruta'} ${fecha}`,
-      })
-      if (errInv) fallos.push('ajuste de inventario por volver a liquidar (' + errInv + ')')
+    // 3. Resumen
+    crear('liquidaciones_detalle', [{
+      empresa_id: empresaId,
+      fecha,
+      despacho_id: despachoSel.id,
+      vendedor_id: despachoSel.vendedor_id,
+      efectivo: parseFloat(efectivo || 0),
+      transferencias_bancarias: transfVerificadas(),
+      total_fiados: totalFiados(),
+      total_pagos_fiados: totalPagosFiados(),
+      total_gastos: totalGastos(),
+      total_merc_enviada: totalMercEnviadaInfo(),
+      total_merc_recibida: totalMercRecibidaInfo(),
+      cruce_proveedor: totalCruce(),
+      diferencia: diferencia()
+    }])
 
-      // Todo lo que no depende entre sí se guarda al mismo tiempo (antes iba
-      // una cosa tras otra y la liquidación tardaba mucho en guardar).
-      const resultadosGuardar = await Promise.allSettled([
-        async () => { // detalle
-          const { data: detGuardado, error: errDetalle } = await supabase.from('liquidaciones_detalle').insert({
-            empresa_id: empresaId,
-            fecha,
-            despacho_id: despachoSel.id,
-            vendedor_id: despachoSel.vendedor_id,
-            efectivo: parseFloat(efectivo || 0),
-            transferencias_bancarias: transfVerificadas(),
-            total_fiados: totalFiados(),
-            total_pagos_fiados: totalPagosFiados(),
-            total_gastos: totalGastos(),
-            total_merc_enviada: totalMercEnviadaInfo(),
-            total_merc_recibida: totalMercRecibidaInfo(),
-            cruce_proveedor: totalCruce(),
-            diferencia: diferencia()
-          }).select('created_at').single()
-          if (errDetalle) fallos.push('resumen de la liquidacion (cuadre de caja)')
-          else setGuardadaAlAbrir(detGuardado.created_at)
-        },
-        async () => { // cruce
-          // Cruce con proveedor: abono a lo que se le debe, sin mover caja. Se
-          // reemplaza el que hubiera de esta liquidacion.
-          if (cruceSinCambio()) return
-          const { error: errCruce } = proveedorCruce() && totalCruce() > 0
-            ? await supabase.rpc('cruzar_liquidacion_proveedor', {
-                p_despacho_id: despachoSel.id, p_proveedor_id: proveedorCruce(), p_valor: totalCruce(), p_fecha: fecha,
-                p_nota: `Cruce con la liquidación de ${despachoSel.rutas?.nombre || 'la ruta'} del ${fecha}`, p_usuario: usuario?.nombre || null,
-              })
-            : await supabase.rpc('deshacer_cruce_liquidacion', { p_despacho_id: despachoSel.id })
-          if (errCruce) fallos.push('cruce con el proveedor: ' + errCruce.message)
-        },
-        async () => { // novedades
-          const cambiosReportados = lineasMezcladas().filter(l => l.cambio > 0)
-          if (cambiosReportados.length > 0) {
-            // borrarLiquidacionPrevia solo borra los reportes aun no revisados -- si bodega
-            // ya clasifico uno, sigue existiendo aca (aunque al clasificarlo se le cambie
-            // el motivo). Solo se reporta lo que falte, o se duplicaria el descuento al
-            // proveedor / el gasto de perdida cuando se clasifique otra vez.
-            const { data: novedadesExistentes } = await supabase.from('novedades').select('sku, cantidad')
-              .eq('empresa_id', empresaId).eq('vendedor_id', despachoSel.vendedor_id).eq('fecha', fecha)
-              .eq('de_liquidacion', true)
-            const yaReportado = {}
-            ;(novedadesExistentes || []).forEach(n => { yaReportado[n.sku] = (yaReportado[n.sku] || 0) + Number(n.cantidad || 0) })
-            const nuevos = cambiosReportados.map(l => ({ ...l, falta: Math.round((l.cambio - (yaReportado[l.sku] || 0)) * 1000) / 1000 })).filter(l => l.falta > 0)
-            const reponer = await proveedorParaReponer(empresaId, nuevos.map(l => l.sku))
-            const novedadesReg = nuevos.map(l => ({
-              empresa_id: empresaId, fecha, vendedor_id: despachoSel.vendedor_id,
-              sku: l.sku, cantidad: l.falta, de_liquidacion: true,
-              tipo: 'mano_a_mano', momento: 'en_ruta', quien_registra: 'vendedor',
-              motivo: 'Reportado en liquidacion del kiosco', revisado: false,
-              pendiente_reponer: !!reponer, proveedor_id: reponer?.[l.sku] || null,
-            }))
-            if (novedadesReg.length > 0) {
-              const { error: errNovedades } = await supabase.from('novedades').insert(novedadesReg)
-              if (errNovedades) fallos.push('registrar los cambios para revision de bodega/admin')
-            }
-          }
-        },
-        async () => { // caja
-          const movimientosCaja = []
-          if (parseFloat(efectivo || 0) > 0) {
-            const cuentaEfectivo = await cuentaEfectivoGeneral(empresaId)
-            movimientosCaja.push({ cuenta_id: cuentaEfectivo?.id || null, monto: parseFloat(efectivo) })
-          }
-          const { data: rutaInfo } = await supabase.from('rutas').select('cuenta_id').eq('id', despachoSel.ruta_id).maybeSingle()
-          // Las verificadas entran a la cuenta a la que llegaron (la del comprobante
-          // si se identifico; si no, la de la ruta).
-          const porCuenta = {}
-          comprobantes.filter(c => c.estado === 'verificada' && parseFloat(c.valor) > 0).forEach(c => {
-            const cid = c.cuenta_id || rutaInfo?.cuenta_id || null
-            porCuenta[cid] = (porCuenta[cid] || 0) + parseFloat(c.valor)
-          })
-          Object.entries(porCuenta).forEach(([cid, monto]) => movimientosCaja.push({ cuenta_id: cid === 'null' ? null : cid, monto }))
-
-          // Comprobantes: se reemplazan los que se pueden editar; los ya resueltos
-          // (recibidos/descontados, o verificados si no es admin) no se tocan.
-          const esAdmin = usuario?.rol === 'admin'
-          const estadosEditables = esAdmin ? ['verificada', 'por_verificar'] : ['por_verificar']
-          // Primero se guardan las nuevas y solo si quedaron se borran las de antes:
-          // si se cae el internet a mitad (pasó con Yeimer el 9 nov), no se pierde
-          // ninguna. Antes se borraba primero y las transferencias desaparecían.
-          const { data: filasActuales, error: errPrevios } = await supabase.from('transferencias_ruta').select('id, estado, valor, referencia')
-            .eq('despacho_id', despachoSel.id).eq('empresa_id', empresaId)
-          const comprobantesPrevios = (filasActuales || []).filter(f => estadosEditables.includes(f.estado))
-          // Una transferencia que se abrió como editable pero que mientras tanto
-          // cambió de estado en Transferencias (llegó, se cargó al vendedor, pasó a
-          // Cartera...) ya no se borra, así que tampoco se vuelve a crear: quedaría
-          // doble. Se deja como quedó allá y se avisa.
-          const estadoActual = Object.fromEntries((filasActuales || []).map(f => [f.id, f.estado]))
-          const cambiaronAfuera = comprobantes.filter(c => c.id && comprobanteEditable(c, esAdmin) && estadoActual[c.id] && !estadosEditables.includes(estadoActual[c.id]))
-          if (cambiaronAfuera.length) fallos.push(`${cambiaronAfuera.map(c => `la transferencia de $${Math.round(parseFloat(c.valor) || 0).toLocaleString('es-CO')}${c.referencia ? ` (${c.referencia.split(' · ')[0]})` : ''}`).join(', ')} cambió de estado en Transferencias mientras se corregía la liquidación; se dejó como quedó allá`)
-          const nuevosComprobantes = comprobantes.filter(c => comprobanteEditable(c, esAdmin) && parseFloat(c.valor) > 0 && !cambiaronAfuera.includes(c)).map(c => ({
-            empresa_id: empresaId, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id, ruta_id: despachoSel.ruta_id, fecha,
-            valor: parseFloat(c.valor), referencia: c.referencia?.trim() || null, banco: c.banco || null,
-            fecha_comprobante: c.fecha_comprobante || null, destino: c.destino || null, cuenta_maissy: c.cuenta_maissy ?? null,
-            // Sin fecha acordada: diez dias despues del despacho.
-            estado: c.estado, fecha_limite: c.estado === 'por_verificar' ? c.fecha_limite || (() => { const x = new Date(despachoSel.fecha + 'T12:00:00'); x.setDate(x.getDate() + 10); return x.toLocaleDateString('en-CA') })() : null,
-            cuenta_id: c.cuenta_id || (c.estado === 'verificada' ? rutaInfo?.cuenta_id || null : null),
-            origen: c.origen || 'manual', registrado_por: usuario?.nombre || null,
-            verificada_por: c.estado === 'verificada' ? usuario?.nombre || null : null,
-            verificada_at: c.estado === 'verificada' ? new Date().toISOString() : null,
-          }))
-          if (errPrevios) {
-            fallos.push('comprobantes de transferencia (no hubo conexión; quedaron como estaban, guarde otra vez)')
-          } else {
-            let errComp = null
-            if (nuevosComprobantes.length > 0) {
-              ;({ error: errComp } = await supabase.from('transferencias_ruta').insert(nuevosComprobantes))
-            }
-            if (errComp) {
-              fallos.push('comprobantes de transferencia (quedaron los de antes; guarde otra vez con buena señal)')
-            } else if (comprobantesPrevios?.length) {
-              const { error: errBorrar } = await supabase.from('transferencias_ruta').delete().in('id', comprobantesPrevios.map(c => c.id)).eq('empresa_id', empresaId)
-              if (errBorrar) fallos.push('comprobantes de transferencia (pueden quedar repetidos; guarde otra vez)')
-            }
-          }
-          // Se rehacen las entradas de esta liquidacion (si se corrige y una cuenta
-          // queda en 0, antes su movimiento viejo quedaba vivo).
-          const { data: existentes } = await supabase.from('movimientos_tesoreria').select('id, cuenta_id')
-            .eq('referencia_tipo', 'liquidacion').eq('referencia_id', despachoSel.id).eq('empresa_id', empresaId)
-          for (const m of movimientosCaja) {
-            const previo = (existentes || []).find(e => e.cuenta_id === m.cuenta_id)
-            const { error: errTesoreria } = previo
-              ? await supabase.from('movimientos_tesoreria').update({ monto: m.monto }).eq('id', previo.id)
-              : await supabase.from('movimientos_tesoreria').insert({
-                  empresa_id: empresaId, cuenta_id: m.cuenta_id, fecha, tipo: 'entrada', monto: m.monto,
-                  concepto: `Liquidacion ${despachoSel.rutas?.nombre || ''}`, referencia_tipo: 'liquidacion', referencia_id: despachoSel.id
-                })
-            if (errTesoreria) fallos.push('movimientos de caja/bancos')
-          }
-          const sobrantes = (existentes || []).filter(e => !movimientosCaja.some(m => m.cuenta_id === e.cuenta_id))
-          if (sobrantes.length > 0) await supabase.from('movimientos_tesoreria').delete().in('id', sobrantes.map(e => e.id))
-        },
-        async () => { // fiados
-          const fiadosReg = fiados.filter(f => f.nombre && f.valor).map(f => ({
-            empresa_id: empresaId, fecha, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id,
-            nombre_cliente: f.nombre, valor: parseFloat(f.valor), tipo: 'fiado'
-          }))
-          // Abono escrito a mano: si el nombre es el de un crédito pendiente de la
-          // empresa que no salía en la lista de la ruta (saldos iniciales sin ruta,
-          // créditos de otra ruta), se liga a ese crédito para que baje en Cartera.
-          // Antes quedaba suelto: entraba la plata y el cliente seguía debiendo.
-          const manuales = pagosFiados.filter(p => p.valor && p.cartera_fiados_id === '__otro__' && p.nombre_manual?.trim())
-          const ligadosAMano = new Map()
-          if (manuales.length) {
-            const { data: pendientesEmpresa } = await paginado(() => supabase.from('cartera_fiados').select('id, nombre_cliente, saldo, fecha_fiado')
-              .eq('empresa_id', empresaId).eq('estado', 'pendiente').gt('saldo', 0))
-            const usados = new Set(pagosFiados.map(p => p.cartera_fiados_id))
-            manuales.forEach(p => {
-              const k = normNombre(p.nombre_manual)
-              const credito = (pendientesEmpresa || []).filter(c => normNombre(c.nombre_cliente) === k && !usados.has(c.id))
-                .sort((a, b) => String(a.fecha_fiado).localeCompare(String(b.fecha_fiado)))[0]
-              if (credito) { ligadosAMano.set(p, credito); usados.add(credito.id) }
-            })
-          }
-          const pagosReg = pagosFiados.filter(p => p.valor && (p.cartera_fiados_id || p.nombre_manual)).map(p => {
-            const fiadoLigado = ligadosAMano.get(p) || (p.cartera_fiados_id && p.cartera_fiados_id !== '__otro__' ? fiadosPendientes.find(f => f.id === p.cartera_fiados_id) : null)
-            return {
-              empresa_id: empresaId, fecha, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id,
-              nombre_cliente: fiadoLigado?.nombre_cliente || p.nombre_manual,
-              valor: parseFloat(p.valor), tipo: 'pago_fiado',
-              cartera_fiados_id: fiadoLigado?.id || null
-            }
-          })
-          // Abono mayor que lo que debe ese crédito: lo que sobra paga los otros
-          // créditos pendientes del mismo cliente, del más viejo al más nuevo.
-          // Antes se perdía (18 nov: Gloria Daza abonó $30.500 a un crédito de
-          // $14.500 y el otro de $16.000 siguió pendiente).
-          const pagosRepartidos = []
-          for (const p of pagosReg) {
-            if (!p.cartera_fiados_id) { pagosRepartidos.push(p); continue }
-            const { data: cf } = await supabase.from('cartera_fiados').select('saldo, cliente_id, nombre_cliente').eq('id', p.cartera_fiados_id).eq('empresa_id', empresaId).maybeSingle()
-            const usado = (id) => pagosRepartidos.filter(x => x.cartera_fiados_id === id).reduce((t, x) => t + x.valor, 0)
-            const disponible = Math.max(0, Number(cf?.saldo || 0) - usado(p.cartera_fiados_id))
-            if (!cf || p.valor <= disponible + 0.5) { pagosRepartidos.push(p); continue }
-            let q = supabase.from('cartera_fiados').select('id, saldo, fecha_fiado, nombre_cliente, despacho_id').eq('empresa_id', empresaId).eq('estado', 'pendiente').gt('saldo', 0).neq('id', p.cartera_fiados_id)
-            q = cf.cliente_id ? q.eq('cliente_id', cf.cliente_id) : q.eq('nombre_cliente', cf.nombre_cliente)
-            const { data: otros } = await q.order('fecha_fiado')
-            let resto = p.valor - disponible
-            const partes = []
-            // Los créditos que se dieron en esta misma ruta no se pagan con abonos de antes.
-            for (const c of (otros || []).filter(c => c.despacho_id !== despachoSel.id)) {
-              if (resto <= 0.5) break
-              const tomar = Math.min(resto, Math.max(0, Number(c.saldo) - usado(c.id)))
-              if (tomar <= 0) continue
-              partes.push({ ...p, cartera_fiados_id: c.id, nombre_cliente: c.nombre_cliente, valor: tomar })
-              resto -= tomar
-            }
-            // Lo que no alcanza a cubrir otro crédito queda en el original (como antes).
-            pagosRepartidos.push({ ...p, valor: disponible + resto }, ...partes)
-          }
-          pagosReg.splice(0, pagosReg.length, ...pagosRepartidos.filter(x => x.valor > 0))
-          if ([...fiadosReg, ...pagosReg].length > 0) {
-            const { error: errFiados } = await supabase.from('liquidaciones_fiados').insert([...fiadosReg, ...pagosReg])
-            if (errFiados) fallos.push('créditos y pagos de créditos')
-          }
-
-          // Reconciliar cartera_fiados para los fiados nuevos de este despacho: actualizar los que ya existian
-          // e insertar los que se agregaron. cartera_fiados no admite borrado (igual que despachos_detalle y
-          // conteo_fisico en esta base de datos), asi que un fiado quitado del formulario no se puede eliminar
-          // automaticamente de Cartera -- solo se avisa para que se revise a mano.
-          const [{ data: cartDespachoActual }, { data: transfACartera }] = await Promise.all([
-            supabase.from('cartera_fiados').select('*').eq('despacho_id', despachoSel.id).eq('empresa_id', empresaId),
-            supabase.from('transferencias_ruta').select('cartera_fiados_id').eq('despacho_id', despachoSel.id).not('cartera_fiados_id', 'is', null).eq('empresa_id', empresaId),
-          ])
-          // Las transferencias marcadas "No llegó" pasan a Cartera como crédito del
-          // cliente con el despacho anotado: no son fiados de este formulario.
-          const deTransferencias = new Set((transfACartera || []).map(t => t.cartera_fiados_id))
-          // Un crédito del formulario que no quedó ligado a su renglón de Cartera
-          // (al volver a confirmar la liquidación) se liga al que ya existe con el
-          // mismo cliente y valor, en vez de crear otro. 19 nov: Gloria Daza quedó
-          // con el crédito del 18 dos veces.
-          const fiadosForm = fiados.filter(f => f.nombre && f.valor).map(f => ({ ...f }))
-          const ligados = new Set(fiadosForm.filter(f => f.cartera_fiados_id).map(f => f.cartera_fiados_id))
-          const sueltos = (cartDespachoActual || []).filter(c => !ligados.has(c.id) && !deTransferencias.has(c.id) && c.estado !== 'anulado')
-          fiadosForm.filter(f => !f.cartera_fiados_id).forEach(f => {
-            const i = sueltos.findIndex(c => Math.abs(Number(c.valor_original) - parseFloat(f.valor)) < 0.5 && (normNombre(c.nombre_cliente) === normNombre(f.nombre) || (f.cliente_id && c.cliente_id === f.cliente_id)))
-            if (i >= 0) { f.cartera_fiados_id = sueltos[i].id; sueltos.splice(i, 1) }
-          })
-          const idsEnFormulario = fiadosForm.filter(f => f.cartera_fiados_id).map(f => f.cartera_fiados_id)
-          const yaNoEstan = (cartDespachoActual || []).filter(c => !idsEnFormulario.includes(c.id) && !deTransferencias.has(c.id) && c.estado !== 'anulado')
-
-          await Promise.all(fiadosForm.map(async f => {
-            if (f.cartera_fiados_id) {
-              const original = (cartDespachoActual || []).find(c => c.id === f.cartera_fiados_id)
-              const nuevoValor = parseFloat(f.valor)
-              const delta = original ? nuevoValor - original.valor_original : 0
-              const nuevoSaldo = Math.max(0, (original?.saldo || 0) + delta)
-              const { error: errUpdCart } = await supabase.from('cartera_fiados')
-                .update({ nombre_cliente: f.nombre, valor_original: nuevoValor, saldo: nuevoSaldo, fecha_pago: f.fecha_pago || null, ...(f.cliente_id ? { cliente_id: f.cliente_id } : {}) })
-                .eq('id', f.cartera_fiados_id).eq('empresa_id', empresaId)
-              if (errUpdCart) fallos.push('cartera de créditos (actualizar)')
-            } else {
-              const { error: errInsCart } = await supabase.from('cartera_fiados').insert({
-                empresa_id: empresaId, despacho_id: despachoSel.id, ruta_id: despachoSel.ruta_id, vendedor_id: despachoSel.vendedor_id,
-                nombre_cliente: f.nombre, valor_original: parseFloat(f.valor), saldo: parseFloat(f.valor),
-                fecha_fiado: fecha, fecha_pago: f.fecha_pago || null, estado: 'pendiente', cliente_id: f.cliente_id || null
-              })
-              if (errInsCart) fallos.push('cartera de créditos (nuevo)')
-            }
-          }))
-          // Un crédito que se quitó del formulario se anula en Cartera; si ya
-          // tiene abonos no se toca y se avisa (1 dic: David vecino, PdV1).
-          const conAbonos = yaNoEstan.filter(c => Number(c.saldo) < Number(c.valor_original) - 0.5)
-          const anular = yaNoEstan.filter(c => !conAbonos.includes(c))
-          if (anular.length) {
-            const { error: errAnular } = await supabase.from('cartera_fiados').update({ estado: 'anulado', saldo: 0 }).in('id', anular.map(c => c.id)).eq('empresa_id', empresaId)
-            if (errAnular) fallos.push('anular en Cartera los créditos que se quitaron')
-          }
-          if (conAbonos.length) fallos.push(`${conAbonos.map(c => c.nombre_cliente).join(', ')}: se quitó de la liquidación pero ya tiene abonos, así que sigue en Cartera; arréglelo allá`)
-
-          for (const p of pagosReg) {
-            if (!p.cartera_fiados_id) continue
-            const fiadoLigado = fiadosPendientes.find(f => f.id === p.cartera_fiados_id)
-            const { data: cfActual } = await supabase.from('cartera_fiados').select('saldo').eq('id', p.cartera_fiados_id).eq('empresa_id', empresaId).single()
-            const saldoBase = cfActual ? cfActual.saldo : (fiadoLigado?.saldo || 0)
-            const nuevoSaldo = Math.max(0, saldoBase - p.valor)
-            const { error: errSaldo } = await supabase.from('cartera_fiados')
-              .update({ saldo: nuevoSaldo, estado: nuevoSaldo <= 0 ? 'pagado' : 'pendiente', fecha_pagado: nuevoSaldo <= 0 ? new Date().toISOString() : null })
-              .eq('id', p.cartera_fiados_id).eq('empresa_id', empresaId)
-            if (errSaldo) fallos.push(`saldo de cartera (${fiadoLigado?.nombre_cliente || ''})`)
-          }
-        },
-        async () => { // gastos
-          const esCompra = (g) => !!g.sku
-          const gastosReg = gastos.filter(g => g.valor && (esCompra(g) ? parseFloat(g.cantidad) > 0 : g.categoria)).map(g => ({
-            empresa_id: empresaId, fecha, despacho_id: despachoSel.id,
-            vendedor_id: !esCompra(g) && esPrestamoCat(g.categoria) ? (g.prestamoA || despachoSel.vendedor_id) : despachoSel.vendedor_id,
-            categoria: esCompra(g) ? 'Compra de insumo' : g.categoria, concepto: g.concepto, valor: parseFloat(g.valor),
-            sku: esCompra(g) ? g.sku : null, cantidad: esCompra(g) ? parseFloat(g.cantidad) : null,
-            de_empresa: !esCompra(g) && !!g.deEmpresa,
-            vehiculo_id: !esCompra(g) && esDeCarro(g.categoria) && !g.tanqueo_id ? ((g.vehiculoId ?? vehiculoDeRuta()) || null) : null,
-            tanqueo_id: g.tanqueo_id || null,
-            // Si el carro no cambió, conserva la ruta con la que se guardó (los carros pueden cambiar de ruta después).
-            _orig: g.vehiculoOrig, _rutaOrig: g.rutaOrig,
-          })).map(({ _orig, _rutaOrig, ...g }) => ({ ...g, ruta_id: !g.vehiculo_id ? null : g.vehiculo_id === _orig ? _rutaOrig : (vehiculos.find(v => v.id === g.vehiculo_id)?.ruta_id || null) }))
-          let errGastos = null
-          if (gastosReg.length > 0) {
-            ;({ error: errGastos } = await supabase.from('liquidaciones_gastos').insert(gastosReg))
-            if (errGastos) fallos.push('gastos de ruta')
-          }
-          // Compras pagadas en ruta: el inventario no deja borrar movimientos, así
-          // que al volver a guardar se anota solo la diferencia con lo que ya
-          // entró por esta liquidación (antes se sumaba otra vez la compra entera).
-          if (!errGastos) {
-            const { data: yaEntro, error: errYa } = await supabase.from('inventario_mov').select('sku, cantidad, tipo_movimiento')
-              .eq('despacho_id', despachoSel.id).eq('fecha', fecha).eq('empresa_id', empresaId).like('referencia', 'Compra pagada en ruta%')
-            if (errYa) {
-              if (gastosReg.some(g => g.sku)) fallos.push('entrada al inventario de lo comprado en ruta (no se pudo revisar lo anotado antes)')
-            } else {
-              const falta = {}
-              gastosReg.filter(g => g.sku).forEach(g => { falta[g.sku] = (falta[g.sku] || 0) + Number(g.cantidad || 0) })
-              ;(yaEntro || []).forEach(m => { falta[m.sku] = (falta[m.sku] || 0) - (m.tipo_movimiento === 'salida' ? -1 : 1) * Number(m.cantidad || 0) })
-              const movs = Object.entries(falta).filter(([, c]) => Math.abs(c) > 1e-9).map(([sku, c]) => ({
-                empresa_id: empresaId, sku, cantidad: Math.abs(c), fecha, tipo_movimiento: c > 0 ? 'entrada' : 'salida', despacho_id: despachoSel.id,
-                referencia: `Compra pagada en ruta · ${despachoSel.rutas?.nombre || ''}${c > 0 ? '' : ' (corrección)'}`.trim(),
-              }))
-              if (movs.length) {
-                const { error: errInv } = await supabase.from('inventario_mov').insert(movs)
-                if (errInv) fallos.push('entrada al inventario de lo comprado en ruta')
-              }
-            }
-          }
-        },
-        async () => { // descuentos
-          const descuentosReg = descuentos.filter(d => d.valor).map(d => ({
-            empresa_id: empresaId, fecha, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id,
-            sku: d.sku || null, concepto: d.concepto, valor: parseFloat(d.valor)
-          }))
-          if (descuentosReg.length > 0) {
-            const { error: errDescuentos } = await supabase.from('liquidaciones_descuentos').insert(descuentosReg)
-            if (errDescuentos) fallos.push('descuentos')
-          }
-        },
-        async () => { // mercancia
-          // Mismo chequeo que en Kiosco: si el otro vendedor ya registro esta
-          // misma transferencia por su lado, no duplicarla aqui.
-          const candidatasEnviadas = mercEnviada.filter(m => m.vendedor_id && m.sku && m.cantidad)
-          const transEnviadas = []
-          const enviadasDuplicadas = []
-          const existentesMerc = await Promise.all(candidatasEnviadas.map(m => supabase.from('transferencias_mercancia').select('id')
-              .eq('vendedor_origen_id', despachoSel.vendedor_id).eq('vendedor_destino_id', m.vendedor_id)
-              .eq('sku', m.sku).eq('fecha', fecha).eq('empresa_id', empresaId)))
-          candidatasEnviadas.forEach((m, k) => {
-            const existente = existentesMerc[k].data
-            if (existente && existente.length > 0) {
-              enviadasDuplicadas.push(m)
-            } else {
-              transEnviadas.push({
-                empresa_id: empresaId, fecha, created_at: new Date().toISOString(),
-                vendedor_origen_id: despachoSel.vendedor_id, vendedor_destino_id: m.vendedor_id,
-                sku: m.sku, cantidad: parseFloat(m.cantidad),
-                valor_unitario: getPrecio(m.sku), valor_total: parseFloat(m.cantidad) * getPrecio(m.sku),
-                estado: 'pendiente_confirmacion', origen_registro: 'emisor', de_devolucion: m.momento === 'devolucion'
-              })
-            }
-          })
-          if (transEnviadas.length > 0) {
-            const { error: errTransEnv } = await supabase.from('transferencias_mercancia').insert(transEnviadas)
-            if (errTransEnv) fallos.push('mercancia transferida a otro vendedor')
-          }
-          if (enviadasDuplicadas.length > 0) {
-            fallos.push(`ya habia una transferencia registrada para ${enviadasDuplicadas.map(m => productosMap[m.sku]?.nombre || m.sku).join(', ')} -- no se duplico, revisa en Transferencias`)
-          }
-
-          const idsAplicar = transRecibidasContables().map(t => t.id)
-          if (idsAplicar.length > 0) {
-            const { error: errTransRec } = await supabase.from('transferencias_mercancia').update({ aplicada: true }).in('id', idsAplicar).eq('empresa_id', empresaId)
-            if (errTransRec) fallos.push('marcar como aplicada la mercancia recibida')
-          }
-        },
-        async () => { // obsequios
-          // Ya no se pregunta quién autorizó: queda quien liquida (o el de la portería).
-          const obsequiosReg = obsequios.filter(o => o.sku && parseFloat(o.cantidad) > 0).map(o => ({
-            empresa_id: empresaId, fecha, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id,
-            sku: o.sku, cantidad: parseFloat(o.cantidad),
-            valor_unitario: getPrecio(o.sku), autorizado_por: o.autorizado_por || usuario?.nombre || 'Liquidación', edificio_id: o.edificio_id || null
-          }))
-          if (obsequiosReg.length > 0) {
-            const { error: errObsequios } = await supabase.from('obsequios').insert(obsequiosReg)
-            if (errObsequios) fallos.push('obsequios')
-          }
-        },
-        async () => { // consumo
-          const consumoPropioValido = consumoPropio.filter(c => c.sku && parseFloat(c.cantidad) > 0)
-          if (consumoPropioValido.length > 0) {
-            const { data: empleadoLigado } = await supabase.from('empleados').select('id').eq('vendedor_id', despachoSel.vendedor_id).eq('empresa_id', empresaId).maybeSingle()
-            const consumosReg = consumoPropioValido.map(c => ({
-              empresa_id: empresaId, empleado_id: empleadoLigado?.id || null, vendedor_id: despachoSel.vendedor_id, despacho_id: despachoSel.id,
-              fecha, sku: c.sku, cantidad: parseFloat(c.cantidad),
-              valor_unitario: getPrecio(c.sku), valor: parseFloat(c.cantidad) * getPrecio(c.sku)
-            }))
-            const { error: errConsumo } = await supabase.from('consumos_empleado').insert(consumosReg)
-            if (errConsumo) fallos.push('consumo propio')
-          }
-        },
-      ].map(f => f()))
-      resultadosGuardar.forEach(r => { if (r.status === 'rejected') fallos.push(r.reason?.message || 'un paso del guardado') })
-
-      // Se confirma al final, cuando ya se guardó todo: lo que se escriba en una
-      // liquidación confirmada queda como cambio posterior (con motivo).
-      {
-        const idsGrupo = grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id]
-        const { error: errDespacho } = await supabase.from('despachos_encab').update({ estado: 'liquidado' }).in('id', idsGrupo)
-        if (errDespacho) fallos.push('estado del despacho')
-        const { error: errBorrador } = await supabase.from('liquidaciones_borrador')
-          .update({ estado: 'aprobado', aprobado_por: usuario?.nombre || null, aprobado_at: new Date().toISOString() })
-          .in('despacho_id', idsGrupo).in('estado', ['por_aprobar', 'en_curso']).eq('empresa_id', empresaId)
-        if (errBorrador) fallos.push('marcar como aprobada la liquidacion enviada por el vendedor')
-      }
-
-      // Sobrante de esta ruta ya decidido en Nómina: si la liquidación se corrigió,
-      // se pone al día (o se quita si ya no hay sobrante). 11 dic: Camilo Maya
-      // quedó con $30 de sobrante por pagar en una ruta que pasó a faltante.
-      // Solo Administración ve esos registros; si no, Nómina avisa al pagar.
-      {
-        const dif = Math.round(diferencia())
-        const { data: sob } = await supabase.from('nomina_a_favor').select('id, valor, estado')
-          .eq('empresa_id', empresaId).eq('origen', 'sobrante').eq('despacho_id', despachoSel.id).maybeSingle()
-        if (sob && Math.abs(Number(sob.valor) - dif) >= 1) {
-          const plata = (n) => '$' + Math.round(Math.abs(n)).toLocaleString('es-CO')
-          if (sob.estado === 'pagado') {
-            fallos.push(`el sobrante de ${plata(sob.valor)} de esta ruta ya se pagó en la nómina y ahora la liquidación da ${dif >= 0 ? 'sobrante' : 'faltante'} de ${plata(dif)}: ajústelo a mano en Nómina`)
-          } else {
-            const { error: errSob } = dif >= 1
-              ? await supabase.from('nomina_a_favor').update({ valor: dif }).eq('id', sob.id).neq('estado', 'pagado')
-              : await supabase.from('nomina_a_favor').delete().eq('id', sob.id).neq('estado', 'pagado')
-            if (errSob) fallos.push('poner al día el sobrante que estaba en Nómina')
-          }
-        }
-      }
-
-      // El aviso viejo de esta misma liquidación ya no aplica (se volvió a
-      // guardar o se aprobó el cierre del vendedor): se quita para que no se
-      // acumulen avisos repetidos.
-      await supabase.from('alertas_admin').update({ leida: true }).eq('empresa_id', empresaId).in('tipo', ['descuadre_caja', 'liquidacion_por_aprobar']).eq('referencia_id', despachoSel.id).eq('leida', false)
-      if (Math.abs(diferencia()) > UMBRAL_ALERTA_DIFERENCIA) {
-        crearAlertaAdmin({
-          empresaId,
-          tipo: 'descuadre_caja',
-          mensaje: `${despachoSel.vendedores?.nombre || 'Un vendedor'} cerro la liquidacion del ${fecha} con una diferencia de ${diferencia() >= 0 ? '+' : '-'}$${Math.abs(diferencia()).toLocaleString('es-CO')}`,
-          referenciaTipo: 'despacho_encab',
-          referenciaId: despachoSel.id,
-        })
-      }
-
-      if (reaperturas.some(r => r.estado === 'abierta')) {
-        const { error: eCerrar } = await supabase.rpc('cerrar_reapertura', { p_ids: grupoDespachoIds.length > 0 ? grupoDespachoIds : [despachoSel.id], p_usuario: usuario?.nombre || null })
-        if (eCerrar) fallos.push('registrar cómo quedó la corrección')
-        invalidarPendientes()
-      }
-      if (fallos.length > 0) {
-        alert('La liquidacion se guardo, pero algo fallo en: ' + fallos.join(', ') + '. Revisa esos datos antes de dar por cerrado el dia.')
-      }
-      setGuardado(true)
-    } else {
-      alert('Error: ' + error.message)
+    // 4. Cruce con proveedor: abono a lo que se le debe, sin mover caja. Se
+    // reemplaza el que hubiera de esta liquidacion.
+    if (!cruceSinCambio()) {
+      pasos.push(proveedorCruce() && totalCruce() > 0
+        ? { op: 'cruce', despacho_id: despachoSel.id, proveedor_id: proveedorCruce(), valor: totalCruce(), fecha, nota: `Cruce con la liquidación de ${despachoSel.rutas?.nombre || 'la ruta'} del ${fecha}`, usuario: usuario?.nombre || null }
+        : { op: 'deshacer_cruce', despacho_id: despachoSel.id })
     }
+
+    // 5. Cambios reportados. Los que ya se habían reportado siguen existiendo
+    // (aunque bodega los haya clasificado): solo se reporta lo que falte, o se
+    // duplicaría el descuento al proveedor o el gasto de pérdida.
+    const cambiosReportados = lineasMezcladas().filter(l => l.cambio > 0)
+    if (cambiosReportados.length > 0) {
+      const existentes = await leer(supabase.from('novedades').select('sku, cantidad')
+        .eq('empresa_id', empresaId).eq('vendedor_id', despachoSel.vendedor_id).eq('fecha', fecha).eq('de_liquidacion', true))
+      const yaReportado = {}
+      existentes.forEach(n => { yaReportado[n.sku] = (yaReportado[n.sku] || 0) + Number(n.cantidad || 0) })
+      const nuevos = cambiosReportados.map(l => ({ ...l, falta: Math.round((l.cambio - (yaReportado[l.sku] || 0)) * 1000) / 1000 })).filter(l => l.falta > 0)
+      const reponer = await proveedorParaReponer(empresaId, nuevos.map(l => l.sku))
+      crear('novedades', nuevos.map(l => ({
+        empresa_id: empresaId, fecha, vendedor_id: despachoSel.vendedor_id,
+        sku: l.sku, cantidad: l.falta, de_liquidacion: true,
+        tipo: 'mano_a_mano', momento: 'en_ruta', quien_registra: 'vendedor',
+        motivo: 'Reportado en liquidacion del kiosco', revisado: false,
+        pendiente_reponer: !!reponer, proveedor_id: reponer?.[l.sku] || null,
+      })))
+    }
+
+    // 6. Caja y bancos: lo de cada cuenta en un solo movimiento.
+    const porCuenta = new Map()
+    const sumarCuenta = (id, monto) => porCuenta.set(id || null, (porCuenta.get(id || null) || 0) + monto)
+    if (parseFloat(efectivo || 0) > 0) sumarCuenta((await cuentaEfectivoGeneral(empresaId, true))?.id, parseFloat(efectivo))
+    const rutaInfo = await leer(supabase.from('rutas').select('cuenta_id').eq('id', despachoSel.ruta_id).maybeSingle())
+    // Las verificadas entran a la cuenta a la que llegaron (la del comprobante
+    // si se identifico; si no, la de la ruta).
+    comprobantes.filter(c => c.estado === 'verificada' && parseFloat(c.valor) > 0).forEach(c => sumarCuenta(c.cuenta_id || rutaInfo?.cuenta_id, parseFloat(c.valor)))
+    const cajaPrevia = await leer(supabase.from('movimientos_tesoreria').select('id, cuenta_id')
+      .eq('referencia_tipo', 'liquidacion').eq('referencia_id', despachoSel.id).eq('empresa_id', empresaId))
+    const usadosCaja = new Set()
+    porCuenta.forEach((monto, cuentaId) => {
+      const previo = cajaPrevia.find(e => e.cuenta_id === cuentaId)
+      if (previo) { usadosCaja.add(previo.id); cambiar('movimientos_tesoreria', { id: previo.id, empresa_id: empresaId }, { monto }, { minimo: 1 }) }
+      else crear('movimientos_tesoreria', [{
+        empresa_id: empresaId, cuenta_id: cuentaId, fecha, tipo: 'entrada', monto,
+        concepto: `Liquidacion ${despachoSel.rutas?.nombre || ''}`, referencia_tipo: 'liquidacion', referencia_id: despachoSel.id
+      }])
+    })
+    // Una cuenta que quedó en 0 no deja vivo su movimiento viejo.
+    cajaPrevia.filter(e => !usadosCaja.has(e.id)).forEach(e => quitar('movimientos_tesoreria', { id: e.id, empresa_id: empresaId }, { minimo: 1 }))
+
+    // 7. Comprobantes: se reemplazan los que se pueden editar; los ya resueltos
+    // (recibidos/descontados, o verificados si no es admin) no se tocan.
+    const esAdmin = usuario?.rol === 'admin'
+    const estadosEditables = esAdmin ? ['verificada', 'por_verificar'] : ['por_verificar']
+    const filasActuales = await leer(supabase.from('transferencias_ruta').select('id, estado, valor, referencia, cartera_fiados_id')
+      .eq('despacho_id', despachoSel.id).eq('empresa_id', empresaId))
+    // Una transferencia que se abrió como editable pero que mientras tanto
+    // cambió de estado en Transferencias (llegó, se cargó al vendedor, pasó a
+    // Cartera...) no se quita ni se vuelve a crear: se deja como quedó allá.
+    const estadoActual = Object.fromEntries(filasActuales.map(f => [f.id, f.estado]))
+    const cambiaronAfuera = comprobantes.filter(c => c.id && comprobanteEditable(c, esAdmin) && estadoActual[c.id] && !estadosEditables.includes(estadoActual[c.id]))
+    if (cambiaronAfuera.length) avisos.push(`${cambiaronAfuera.map(c => `la transferencia de $${Math.round(parseFloat(c.valor) || 0).toLocaleString('es-CO')}${c.referencia ? ` (${c.referencia.split(' · ')[0]})` : ''}`).join(', ')} cambió de estado en Transferencias mientras se corregía la liquidación; se dejó como quedó allá`)
+    filasActuales.filter(f => estadosEditables.includes(f.estado)).forEach(f => quitar('transferencias_ruta', { id: f.id, empresa_id: empresaId, estado: f.estado }, { minimo: 1, aviso: 'Una transferencia de esta ruta cambió de estado mientras se guardaba. Guarde otra vez.' }))
+    crear('transferencias_ruta', comprobantes.filter(c => comprobanteEditable(c, esAdmin) && parseFloat(c.valor) > 0 && !cambiaronAfuera.includes(c)).map(c => ({
+      empresa_id: empresaId, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id, ruta_id: despachoSel.ruta_id, fecha,
+      valor: parseFloat(c.valor), referencia: c.referencia?.trim() || null, banco: c.banco || null,
+      fecha_comprobante: c.fecha_comprobante || null, destino: c.destino || null, cuenta_maissy: c.cuenta_maissy ?? null,
+      // Sin fecha acordada: diez dias despues del despacho.
+      estado: c.estado, fecha_limite: c.estado === 'por_verificar' ? c.fecha_limite || (() => { const x = new Date(despachoSel.fecha + 'T12:00:00'); x.setDate(x.getDate() + 10); return x.toLocaleDateString('en-CA') })() : null,
+      cuenta_id: c.cuenta_id || (c.estado === 'verificada' ? rutaInfo?.cuenta_id || null : null),
+      origen: c.origen || 'manual', registrado_por: usuario?.nombre || null,
+      verificada_por: c.estado === 'verificada' ? usuario?.nombre || null : null,
+      verificada_at: c.estado === 'verificada' ? new Date().toISOString() : null,
+    })))
+
+    // 8. Créditos y abonos
+    const fiadosReg = fiados.filter(f => f.nombre && f.valor).map(f => ({
+      empresa_id: empresaId, fecha, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id,
+      nombre_cliente: f.nombre, valor: parseFloat(f.valor), tipo: 'fiado', cartera_fiados_id: null
+    }))
+    // Abono escrito a mano: si el nombre es el de un crédito pendiente de la
+    // empresa que no salía en la lista de la ruta (saldos iniciales sin ruta,
+    // créditos de otra ruta), se liga a ese crédito para que baje en Cartera.
+    // Antes quedaba suelto: entraba la plata y el cliente seguía debiendo.
+    const manuales = pagosFiados.filter(p => p.valor && p.cartera_fiados_id === '__otro__' && p.nombre_manual?.trim())
+    const ligadosAMano = new Map()
+    if (manuales.length) {
+      const pendientesEmpresa = conDevueltos(await leer(paginado(() => supabase.from('cartera_fiados').select(COLS)
+        .eq('empresa_id', empresaId).eq('estado', 'pendiente').gt('saldo', 0))))
+      const usados = new Set(pagosFiados.map(p => p.cartera_fiados_id))
+      manuales.forEach(p => {
+        const k = normNombre(p.nombre_manual)
+        const credito = pendientesEmpresa.filter(c => normNombre(c.nombre_cliente) === k && !usados.has(c.id))
+          .sort((a, b) => String(a.fecha_fiado).localeCompare(String(b.fecha_fiado)))[0]
+        if (credito) { ligadosAMano.set(p, credito); usados.add(credito.id) }
+      })
+    }
+    // Abono mayor que lo que debe ese crédito: lo que sobra paga los otros
+    // créditos pendientes del mismo cliente, del más viejo al más nuevo.
+    // Antes se perdía (18 nov: Gloria Daza abonó $30.500 a un crédito de
+    // $14.500 y el otro de $16.000 siguió pendiente).
+    const pagosReg = []
+    for (const p of pagosFiados.filter(p => p.valor && (p.cartera_fiados_id || p.nombre_manual))) {
+      const ligado = ligadosAMano.get(p) || (p.cartera_fiados_id && p.cartera_fiados_id !== '__otro__' ? fiadosPendientes.find(f => f.id === p.cartera_fiados_id) : null)
+      const pago = {
+        empresa_id: empresaId, fecha, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id,
+        nombre_cliente: ligado?.nombre_cliente || p.nombre_manual || null, valor: parseFloat(p.valor), tipo: 'pago_fiado', cartera_fiados_id: ligado?.id || null
+      }
+      const cf = pago.cartera_fiados_id ? await leer(supabase.from('cartera_fiados').select(COLS).eq('id', pago.cartera_fiados_id).eq('empresa_id', empresaId).maybeSingle()) : null
+      const usado = (id) => pagosReg.filter(x => x.cartera_fiados_id === id).reduce((t, x) => t + x.valor, 0)
+      const disponible = cf ? Math.max(0, saldoDe(cf) - usado(cf.id)) : 0
+      if (!cf || pago.valor <= disponible + 0.5) { pagosReg.push(pago); continue }
+      const mismo = (c) => cf.cliente_id ? c.cliente_id === cf.cliente_id : c.nombre_cliente === cf.nombre_cliente
+      const q = supabase.from('cartera_fiados').select(COLS).eq('empresa_id', empresaId).eq('estado', 'pendiente').gt('saldo', 0)
+      const otros = conDevueltos(await leer(cf.cliente_id ? q.eq('cliente_id', cf.cliente_id) : q.eq('nombre_cliente', cf.nombre_cliente)), mismo)
+        // Los créditos que se dieron en esta misma ruta no se pagan con abonos de antes.
+        .filter(c => c.id !== cf.id && c.despacho_id !== despachoSel.id).sort((a, b) => String(a.fecha_fiado).localeCompare(String(b.fecha_fiado)))
+      let resto = pago.valor - disponible
+      const partes = []
+      for (const c of otros) {
+        if (resto <= 0.5) break
+        const tomar = Math.min(resto, Math.max(0, saldoDe(c) - usado(c.id)))
+        if (tomar <= 0) continue
+        partes.push({ ...pago, cartera_fiados_id: c.id, nombre_cliente: c.nombre_cliente, valor: tomar })
+        resto -= tomar
+      }
+      // Lo que no alcanza a cubrir otro crédito queda en el original (como antes).
+      pagosReg.push(...[{ ...pago, valor: disponible + resto }, ...partes].filter(x => x.valor > 0))
+    }
+    crear('liquidaciones_fiados', [...fiadosReg, ...pagosReg])
+
+    // Los créditos de este despacho en Cartera: se actualizan los que ya
+    // existían, se crean los nuevos y se anulan los que se quitaron.
+    const cartDespacho = await leer(supabase.from('cartera_fiados').select(COLS).eq('despacho_id', despachoSel.id).eq('empresa_id', empresaId))
+    // Las transferencias marcadas "No llegó" pasan a Cartera como crédito del
+    // cliente con el despacho anotado: no son fiados de este formulario.
+    const deTransferencias = new Set(filasActuales.map(t => t.cartera_fiados_id).filter(Boolean))
+    // Un crédito del formulario que no quedó ligado a su renglón de Cartera
+    // (al volver a confirmar la liquidación) se liga al que ya existe con el
+    // mismo cliente y valor, en vez de crear otro. 19 nov: Gloria Daza quedó
+    // con el crédito del 18 dos veces.
+    const fiadosForm = fiados.filter(f => f.nombre && f.valor).map(f => ({ ...f }))
+    const ligados = new Set(fiadosForm.filter(f => f.cartera_fiados_id).map(f => f.cartera_fiados_id))
+    const sueltos = cartDespacho.filter(c => !ligados.has(c.id) && !deTransferencias.has(c.id) && c.estado !== 'anulado')
+    fiadosForm.filter(f => !f.cartera_fiados_id).forEach(f => {
+      const i = sueltos.findIndex(c => Math.abs(Number(c.valor_original) - parseFloat(f.valor)) < 0.5 && (normNombre(c.nombre_cliente) === normNombre(f.nombre) || (f.cliente_id && c.cliente_id === f.cliente_id)))
+      if (i >= 0) { f.cartera_fiados_id = sueltos[i].id; sueltos.splice(i, 1) }
+    })
+    const enFormulario = new Set(fiadosForm.filter(f => f.cartera_fiados_id).map(f => f.cartera_fiados_id))
+    fiadosForm.forEach(f => {
+      if (f.cartera_fiados_id) {
+        const aviso = `El crédito de ${f.nombre} ya no está en Cartera. Actualice la pantalla y revise.`
+        pasos.push({ op: 'ajustar_credito', cartera_id: f.cartera_fiados_id, empresa_id: empresaId, valor_original: parseFloat(f.valor), minimo: 1, aviso })
+        cambiar('cartera_fiados', { id: f.cartera_fiados_id, empresa_id: empresaId }, { nombre_cliente: f.nombre, fecha_pago: f.fecha_pago || null, ...(f.cliente_id ? { cliente_id: f.cliente_id } : {}) }, { minimo: 1, aviso })
+      } else crear('cartera_fiados', [{
+        empresa_id: empresaId, despacho_id: despachoSel.id, ruta_id: despachoSel.ruta_id, vendedor_id: despachoSel.vendedor_id,
+        nombre_cliente: f.nombre, valor_original: parseFloat(f.valor), saldo: parseFloat(f.valor),
+        fecha_fiado: fecha, fecha_pago: f.fecha_pago || null, estado: 'pendiente', cliente_id: f.cliente_id || null
+      }])
+    })
+    // Un crédito que se quitó del formulario se anula en Cartera; si ya
+    // tiene abonos no se toca y se avisa (1 dic: David vecino, PdV1).
+    const yaNoEstan = cartDespacho.filter(c => !enFormulario.has(c.id) && !deTransferencias.has(c.id) && c.estado !== 'anulado')
+    const conAbonos = yaNoEstan.filter(c => saldoDe(c) < Number(c.valor_original) - 0.5)
+    yaNoEstan.filter(c => !conAbonos.includes(c)).forEach(c => cambiar('cartera_fiados', { id: c.id, empresa_id: empresaId, saldo: saldoDe(c) }, { estado: 'anulado', saldo: 0 }, { minimo: 1, aviso: `El crédito de ${c.nombre_cliente} cambió en Cartera mientras se guardaba. Guarde otra vez.` }))
+    if (conAbonos.length) avisos.push(`${conAbonos.map(c => c.nombre_cliente).join(', ')}: se quitó de la liquidación pero ya tiene abonos, así que sigue en Cartera; arréglelo allá`)
+    pagosReg.filter(p => p.cartera_fiados_id).forEach(p => pasos.push({ op: 'abono_credito', cartera_id: p.cartera_fiados_id, empresa_id: empresaId, valor: p.valor, minimo: 1, aviso: `El crédito de ${p.nombre_cliente} ya no está en Cartera. Actualice la pantalla y revise.` }))
+
+    // 9. Gastos de la ruta
+    const esCompra = (g) => !!g.sku
+    const gastosReg = gastos.filter(g => g.valor && (esCompra(g) ? parseFloat(g.cantidad) > 0 : g.categoria)).map(g => ({
+      empresa_id: empresaId, fecha, despacho_id: despachoSel.id,
+      vendedor_id: !esCompra(g) && esPrestamoCat(g.categoria) ? (g.prestamoA || despachoSel.vendedor_id) : despachoSel.vendedor_id,
+      categoria: esCompra(g) ? 'Compra de insumo' : g.categoria, concepto: g.concepto, valor: parseFloat(g.valor),
+      sku: esCompra(g) ? g.sku : null, cantidad: esCompra(g) ? parseFloat(g.cantidad) : null,
+      de_empresa: !esCompra(g) && !!g.deEmpresa,
+      vehiculo_id: !esCompra(g) && esDeCarro(g.categoria) && !g.tanqueo_id ? ((g.vehiculoId ?? vehiculoDeRuta()) || null) : null,
+      tanqueo_id: g.tanqueo_id || null,
+      // Si el carro no cambió, conserva la ruta con la que se guardó (los carros pueden cambiar de ruta después).
+      _orig: g.vehiculoOrig, _rutaOrig: g.rutaOrig,
+    })).map(({ _orig, _rutaOrig, ...g }) => ({ ...g, ruta_id: !g.vehiculo_id ? null : g.vehiculo_id === _orig ? _rutaOrig : (vehiculos.find(v => v.id === g.vehiculo_id)?.ruta_id || null) }))
+    crear('liquidaciones_gastos', gastosReg)
+    // Compras pagadas en ruta: el inventario no deja borrar movimientos, así
+    // que al volver a guardar se anota solo la diferencia con lo que ya
+    // entró por esta liquidación (antes se sumaba otra vez la compra entera).
+    const yaEntro = await leer(supabase.from('inventario_mov').select('sku, cantidad, tipo_movimiento')
+      .eq('despacho_id', despachoSel.id).eq('fecha', fecha).eq('empresa_id', empresaId).like('referencia', 'Compra pagada en ruta%'))
+    const falta = {}
+    gastosReg.filter(g => g.sku).forEach(g => { falta[g.sku] = (falta[g.sku] || 0) + Number(g.cantidad || 0) })
+    yaEntro.forEach(m => { falta[m.sku] = (falta[m.sku] || 0) - (m.tipo_movimiento === 'salida' ? -1 : 1) * Number(m.cantidad || 0) })
+    crear('inventario_mov', Object.entries(falta).filter(([, c]) => Math.abs(c) > 1e-9).map(([sku, c]) => ({
+      empresa_id: empresaId, sku, cantidad: Math.abs(c), fecha, tipo_movimiento: c > 0 ? 'entrada' : 'salida', despacho_id: despachoSel.id,
+      referencia: `Compra pagada en ruta · ${despachoSel.rutas?.nombre || ''}${c > 0 ? '' : ' (corrección)'}`.trim(),
+    })))
+
+    // 10. Descuentos
+    crear('liquidaciones_descuentos', descuentos.filter(d => d.valor).map(d => ({
+      empresa_id: empresaId, fecha, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id,
+      sku: d.sku || null, concepto: d.concepto, valor: parseFloat(d.valor)
+    })))
+
+    // 11. Mercancía entre vendedores. Mismo chequeo que en Kiosco: si el otro
+    // vendedor ya registro esta misma transferencia por su lado, no duplicarla.
+    const enviadas = mercEnviada.filter(m => m.vendedor_id && m.sku && m.cantidad)
+    const existentesMerc = await Promise.all(enviadas.map(m => leer(supabase.from('transferencias_mercancia').select('id')
+      .eq('vendedor_origen_id', despachoSel.vendedor_id).eq('vendedor_destino_id', m.vendedor_id)
+      .eq('sku', m.sku).eq('fecha', fecha).eq('empresa_id', empresaId))))
+    crear('transferencias_mercancia', enviadas.filter((_, k) => !existentesMerc[k].length).map(m => ({
+      empresa_id: empresaId, fecha,
+      vendedor_origen_id: despachoSel.vendedor_id, vendedor_destino_id: m.vendedor_id,
+      sku: m.sku, cantidad: parseFloat(m.cantidad),
+      valor_unitario: getPrecio(m.sku), valor_total: parseFloat(m.cantidad) * getPrecio(m.sku),
+      estado: 'pendiente_confirmacion', origen_registro: 'emisor', de_devolucion: m.momento === 'devolucion'
+    })))
+    const enviadasDuplicadas = enviadas.filter((_, k) => existentesMerc[k].length)
+    if (enviadasDuplicadas.length > 0) avisos.push(`ya había una transferencia registrada para ${enviadasDuplicadas.map(m => productosMap[m.sku]?.nombre || m.sku).join(', ')}: no se duplicó, revise en Transferencias`)
+    transRecibidasContables().forEach(t => cambiar('transferencias_mercancia', { id: t.id, empresa_id: empresaId }, { aplicada: true }))
+
+    // 12. Obsequios. Ya no se pregunta quién autorizó: queda quien liquida (o el de la portería).
+    crear('obsequios', obsequios.filter(o => o.sku && parseFloat(o.cantidad) > 0).map(o => ({
+      empresa_id: empresaId, fecha, despacho_id: despachoSel.id, vendedor_id: despachoSel.vendedor_id,
+      sku: o.sku, cantidad: parseFloat(o.cantidad),
+      valor_unitario: getPrecio(o.sku), autorizado_por: o.autorizado_por || usuario?.nombre || 'Liquidación', edificio_id: o.edificio_id || null
+    })))
+
+    // 13. Consumo propio
+    const consumos = consumoPropio.filter(c => c.sku && parseFloat(c.cantidad) > 0)
+    if (consumos.length > 0) {
+      const empleadoLigado = await leer(supabase.from('empleados').select('id').eq('vendedor_id', despachoSel.vendedor_id).eq('empresa_id', empresaId).maybeSingle())
+      crear('consumos_empleado', consumos.map(c => ({
+        empresa_id: empresaId, empleado_id: empleadoLigado?.id || null, vendedor_id: despachoSel.vendedor_id, despacho_id: despachoSel.id,
+        fecha, sku: c.sku, cantidad: parseFloat(c.cantidad),
+        valor_unitario: getPrecio(c.sku), valor: parseFloat(c.cantidad) * getPrecio(c.sku)
+      })))
+    }
+
+    // 14. Sobrante de esta ruta ya decidido en Nómina: si la liquidación se corrigió,
+    // se pone al día (o se quita si ya no hay sobrante). 11 dic: Camilo Maya
+    // quedó con $30 de sobrante por pagar en una ruta que pasó a faltante.
+    // Solo Administración ve esos registros; si no, Nómina avisa al pagar.
+    const dif = Math.round(diferencia())
+    const sob = await leer(supabase.from('nomina_a_favor').select('id, valor, estado')
+      .eq('empresa_id', empresaId).eq('origen', 'sobrante').eq('despacho_id', despachoSel.id).maybeSingle())
+    if (sob && Math.abs(Number(sob.valor) - dif) >= 1) {
+      const plata = (n) => '$' + Math.round(Math.abs(n)).toLocaleString('es-CO')
+      const cual = { id: sob.id, empresa_id: empresaId, estado: sob.estado }, guarda = { minimo: 1, aviso: 'El sobrante de esta ruta cambió en Nómina mientras se guardaba. Guarde otra vez.' }
+      if (sob.estado === 'pagado') avisos.push(`el sobrante de ${plata(sob.valor)} de esta ruta ya se pagó en la nómina y ahora la liquidación da ${dif >= 0 ? 'sobrante' : 'faltante'} de ${plata(dif)}: ajústelo a mano en Nómina`)
+      else if (dif >= 1) cambiar('nomina_a_favor', cual, { valor: dif }, guarda)
+      else quitar('nomina_a_favor', cual, guarda)
+    }
+
+    // 15. Se confirma al final, cuando ya está todo: lo que se escriba en una
+    // liquidación confirmada queda como cambio posterior (con motivo).
+    pasos.push({ op: 'confirmar_liquidacion', ids: idsGrupo, empresa_id: empresaId, estados: est ? { [despachoSel.id]: est.estado } : {} })
+    idsGrupo.forEach(id => ['por_aprobar', 'en_curso'].forEach(estado => cambiar('liquidaciones_borrador', { despacho_id: id, estado, empresa_id: empresaId },
+      { estado: 'aprobado', aprobado_por: usuario?.nombre || null, aprobado_at: new Date().toISOString() })))
+    // El aviso viejo de esta misma liquidación ya no aplica: se quita para que
+    // no se acumulen avisos repetidos.
+    ;['descuadre_caja', 'liquidacion_por_aprobar'].forEach(tipo => cambiar('alertas_admin', { empresa_id: empresaId, tipo, referencia_id: despachoSel.id, leida: false }, { leida: true }))
+    if (Math.abs(diferencia()) > UMBRAL_ALERTA_DIFERENCIA) crear('alertas_admin', [{
+      empresa_id: empresaId, tipo: 'descuadre_caja',
+      mensaje: `${despachoSel.vendedores?.nombre || 'Un vendedor'} cerro la liquidacion del ${fecha} con una diferencia de ${diferencia() >= 0 ? '+' : '-'}$${Math.abs(diferencia()).toLocaleString('es-CO')}`,
+      referencia_tipo: 'despacho_encab', referencia_id: despachoSel.id,
+    }])
+    if (reaperturas.some(r => r.estado === 'abierta')) pasos.push({ op: 'cerrar_reapertura', ids: idsGrupo, usuario: usuario?.nombre || null })
+
+    avisosRef.current = avisos
+    await terminarGuardado(await guardarOperacion({ tipo: 'liquidacion', firma, empresaId, usuario: usuario?.nombre, pasos }))
+  }
+  const terminarGuardado = async (r) => {
     setGuardando(false)
+    if (!r.ok) { alert(r.anterior ? 'La liquidación sí había quedado guardada, con los datos de antes de su último cambio. Para corregirla, reábrala.' : r.mensaje); return }
+    if (reaperturas.some(x => x.estado === 'abierta')) invalidarPendientes()
+    supabase.from('liquidaciones_detalle').select('created_at').eq('despacho_id', despachoSel.id).eq('empresa_id', getEmpresaId()).maybeSingle().then(({ data }) => { if (data) setGuardadaAlAbrir(data.created_at) })
+    if (avisosRef.current.length) alert('La liquidación quedó guardada. Revise: ' + avisosRef.current.join('; ') + '.')
+    setGuardado(true)
   }
 
   // ---------- pantalla (linea de Mi ruta) ----------

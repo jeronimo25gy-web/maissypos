@@ -5,9 +5,10 @@ import { useState, useEffect, useRef, Fragment } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar, leer } from '@/lib/operacion'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { grupoDespacho } from '@/lib/orden-productos'
-import { calcularStockPorSku, anotarDiferenciaDespacho } from '@/lib/inventario-helpers'
+import { calcularStockPorSku, filasDiferenciaDespacho } from '@/lib/inventario-helpers'
 import { puedeVerModulo } from '@/lib/permisos'
 import Stepper from '@/components/Stepper'
 import { PageHeader } from '@/components/ui'
@@ -361,30 +362,37 @@ export default function Despacho() {
   // En Distri, sin conteo fisico no se valida. En Arepas se valida tambien el
   // stock calculado desde produccion, pero solo como aviso (guardarComoBorrador).
 
-  const registrarSalidaBase = async (despachoId, fecha, empresaId) => {
+  // La base sale de Efectivo cuando el despacho queda confirmado, y vuelve a
+  // entrar dentro del efectivo de la liquidacion. Antes solo se registraba la
+  // entrada, asi que cada base inflaba el saldo de Efectivo.
+  const pasoSalidaBase = async (despachoId, fecha, empresaId, avisos) => {
     const monto = parseFloat(baseEntregada) || 0
-    const { data: existente } = await supabase.from('movimientos_tesoreria').select('id')
-      .eq('referencia_tipo', 'base_despacho').eq('referencia_id', despachoId).eq('empresa_id', empresaId).maybeSingle()
-    if (monto <= 0) {
-      if (existente) await supabase.from('movimientos_tesoreria').delete().eq('id', existente.id)
-      return null
-    }
+    const tabla = 'movimientos_tesoreria'
+    const existente = await leer(supabase.from(tabla).select('id, monto')
+      .eq('referencia_tipo', 'base_despacho').eq('referencia_id', despachoId).eq('empresa_id', empresaId).maybeSingle())
     if (existente) {
-      const { error } = await supabase.from('movimientos_tesoreria').update({ monto }).eq('id', existente.id)
-      return error?.message || null
+      const donde = { id: existente.id, empresa_id: empresaId }
+      if (monto <= 0) return { op: 'quitar', tabla, donde, minimo: 1 }
+      return Number(existente.monto) === monto ? null : { op: 'cambiar', tabla, donde, valores: { monto }, minimo: 1 }
     }
-    const cuentaEfectivo = await cuentaEfectivoGeneral(empresaId)
-    if (!cuentaEfectivo) return 'no hay cuenta de Efectivo configurada'
-    const { error } = await supabase.from('movimientos_tesoreria').insert({
+    if (monto <= 0) return null
+    const cuentaEfectivo = await cuentaEfectivoGeneral(empresaId, true)
+    if (!cuentaEfectivo) { avisos.push('la salida de la base no quedó en Caja porque no hay cuenta de Efectivo configurada'); return null }
+    return { op: 'crear', tabla, filas: [{
       empresa_id: empresaId, cuenta_id: cuentaEfectivo.id, fecha, tipo: 'salida', monto,
       concepto: `Base entregada ${rutaSeleccionada.nombre} - ${vendedorSeleccionado.nombre}`,
       referencia_tipo: 'base_despacho', referencia_id: despachoId
-    })
-    return error?.message || null
+    }] }
   }
 
+  const guardandoRef = useRef(false)
+  const enviadoRef = useRef(null) // { despachoId, avisos } de lo último que se mandó
   const guardarComoBorrador = async (estadoFinal) => {
-    if (guardando) return
+    if (guardandoRef.current) return
+    guardandoRef.current = true
+    try { await guardarUnaVez(estadoFinal) } catch (e) { alert(e.message) } finally { guardandoRef.current = false; setGuardando(false) }
+  }
+  const guardarUnaVez = async (estadoFinal) => {
     if (!rutaSeleccionada) { alert('Selecciona una ruta'); return }
     if (!vendedorSeleccionado) { alert('Selecciona el vendedor'); return }
     if (!baseEntregada) { alert('Ingresa la base entregada al vendedor'); return }
@@ -394,9 +402,14 @@ export default function Despacho() {
     if (productosConCantidad.length === 0) { alert('Ingresa al menos un producto'); return }
 
     setGuardando(true)
+    // Si el guardado anterior se quedó sin respuesta, primero se aclara ese:
+    // el mismo no se repite, y las existencias ya lo verían descontado.
+    const firma = JSON.stringify([despachoIdActual, modoAgregar, estadoFinal, rutaSeleccionada.id, vendedorSeleccionado.id, baseEntregada, cantidades, bolsas, lotes, preferencia, diaCarga])
+    const previa = await retomar('despacho', firma)
+    if (previa) { terminarGuardado(previa, estadoFinal); return }
 
-    const [{ data: empresaRow }, stockGuardar] = await Promise.all([
-      supabase.from('empresas').select('modelos').eq('id', getEmpresaId()).maybeSingle(),
+    const [empresaRow, stockGuardar] = await Promise.all([
+      leer(supabase.from('empresas').select('modelos').eq('id', getEmpresaId()).maybeSingle()),
       calcularStockPorSku({ excluirDespachoId: despachoIdActual }),
     ])
     const esProduccion = (empresaRow?.modelos || []).includes('produccion')
@@ -415,37 +428,36 @@ export default function Despacho() {
       // avisa pero se deja despachar (el inventario cuadra cuando se registre).
       if (!esProduccion) {
         alert('Stock insuficiente en bodega:\n' + detalle)
-        setGuardando(false)
         return
       }
       if (!confirm('Stock insuficiente según la producción registrada:\n' + detalle +
-        '\n\nSi hay producción pendiente por registrar, regístrela en Producción.\n\n¿Confirma el despacho?')) {
-        setGuardando(false)
-        return
-      }
+        '\n\nSi hay producción pendiente por registrar, regístrela en Producción.\n\n¿Confirma el despacho?')) return
     }
     const fecha = obtenerFechaActual()
     const empresaId = getEmpresaId()
     const estadoGuardar = modoAgregar ? 'despachado' : estadoFinal
 
-    let despachoId = despachoIdActual
+    // Todo se arma aquí y se manda en un solo envío: queda el despacho con sus
+    // renglones, la base y las bolsas, o no queda nada.
+    const despachoId = despachoIdActual || crypto.randomUUID()
+    const avisos = []
+    const pasos = []
+    const cambioAfuera = 'Este despacho cambió mientras lo editaba. Vuelva a abrirlo.'
     let detalleExistente = []
+    let estadoActual = null
     // Si mientras se llenaba la pantalla la ruta ya se liquidó, agregar aquí
     // la devolvería a "en la calle" y lo agregado no quedaría en la
     // liquidación. Lo que salió después de liquidar se arregla con Corregir.
-    if (despachoId) {
-      const { data: actual } = await supabase.from('despachos_encab').select('estado').eq('id', despachoId).maybeSingle()
+    if (despachoIdActual) {
+      const actual = await leer(supabase.from('despachos_encab').select('estado').eq('id', despachoId).maybeSingle())
       if (!actual || actual.estado === 'cancelado' || (modoAgregar && actual.estado !== 'despachado') || (!modoAgregar && !['borrador', 'despachado'].includes(actual.estado))) {
         alert(actual?.estado === 'liquidado' || actual?.estado === 'por_aprobar'
           ? `${rutaSeleccionada.nombre} ya se liquidó (o está por aprobar): no se le puede agregar producto desde aquí. Si de verdad salió más producto, Gerencia lo corrige con "Corregir otro día" para que cuadren el inventario y la liquidación.`
-          : 'Este despacho cambió mientras lo editabas. Vuelve a abrirlo.')
-        setGuardando(false)
+          : cambioAfuera)
         return
       }
-    }
-    if (despachoId) {
-      const { data } = await supabase.from('despachos_detalle').select('id, sku, lote_viejo_x, lote_nuevo_y, total, precio_unitario, created_at').eq('despacho_id', despachoId)
-      detalleExistente = data || []
+      estadoActual = actual.estado
+      detalleExistente = await leer(supabase.from('despachos_detalle').select('id, sku, lote_viejo_x, lote_nuevo_y, total, precio_unitario, created_at').eq('despacho_id', despachoId))
     }
 
     let totalExistenteUnd = 0
@@ -469,23 +481,16 @@ export default function Despacho() {
       ...(modoAgregar ? {} : { hora_cargue: estadoGuardar === 'despachado' ? new Date().toISOString() : null, dia_carga: diaCarga })
     }
 
-    if (despachoId) {
-      const { error } = await supabase.from('despachos_encab').update(payloadEncab).eq('id', despachoId)
-      if (error) { alert('Error: ' + error.message); setGuardando(false); return }
-    } else {
-      const { data: encab, error } = await supabase.from('despachos_encab').insert(payloadEncab).select().single()
-      if (error) { alert('Error: ' + error.message); setGuardando(false); return }
-      despachoId = encab.id
-      setDespachoIdActual(despachoId)
-    }
+    pasos.push(despachoIdActual
+      ? { op: 'cambiar', tabla: 'despachos_encab', donde: { id: despachoId, estado: estadoActual }, valores: payloadEncab, minimo: 1, aviso: cambioAfuera }
+      : { op: 'crear', tabla: 'despachos_encab', filas: [{ id: despachoId, ...payloadEncab }] })
 
     // no se puede borrar despachos_detalle/configuracion (RLS solo permite update/insert),
     // asi que cada producto se actualiza si ya existia o se inserta si es nuevo
     const detalleExistentePorSku = {}
     detalleExistente.forEach(d => { detalleExistentePorSku[d.sku] = d })
 
-    // Todo el detalle va junto: lo nuevo en un solo envío y lo que cambió en
-    // paralelo. Lo que no cambió no se vuelve a grabar.
+    // Lo que no cambió no se vuelve a grabar.
     const nuevos = []
     const cambios = []
     for (const p of productos) {
@@ -512,68 +517,68 @@ export default function Despacho() {
         nuevos.push(payloadDetalle)
       }
     }
-    const resultadosDetalle = await Promise.all([
-      ...(nuevos.length ? [supabase.from('despachos_detalle').insert(nuevos)] : []),
-      ...cambios.map(c => supabase.from('despachos_detalle').update(c.payloadDetalle).eq('id', c.id)),
-    ])
-    const errDetalle = resultadosDetalle.find(r => r.error)?.error
-    if (errDetalle) { alert('No se pudo guardar el detalle del despacho: ' + errDetalle.message); setGuardando(false); return }
+    if (nuevos.length) pasos.push({ op: 'crear', tabla: 'despachos_detalle', filas: nuevos })
+    const anterior = (id) => detalleExistente.find(d => d.id === id)
+    cambios.forEach(c => pasos.push({ op: 'cambiar', tabla: 'despachos_detalle', donde: { id: c.id, total: anterior(c.id).total }, valores: c.payloadDetalle, minimo: 1, aviso: cambioAfuera }))
     // Un renglón que ya existía y que el último conteo ya tenía en cuenta:
     // la diferencia se anota aparte para que sí salga del inventario.
-    if (estadoGuardar === 'despachado' && detalleExistente.some(d => cambios.some(c => c.id === d.id))) {
-      const errInv = await anotarDiferenciaDespacho({
+    if (estadoGuardar === 'despachado' && cambios.length) {
+      pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: await filasDiferenciaDespacho({
         empresaId, despacho: { id: despachoId, fecha },
-        cambios: cambios.map(c => { const d = detalleExistente.find(x => x.id === c.id); return { sku: d.sku, dif: c.payloadDetalle.total - Number(d.total || 0), creado: d.created_at } }),
+        cambios: cambios.map(c => { const d = anterior(c.id); return { sku: d.sku, dif: c.payloadDetalle.total - Number(d.total || 0), creado: d.created_at } }),
         referencia: `Despacho · ${rutaSeleccionada.nombre} (agregado después del conteo)`,
-      })
-      if (errInv) alert('El despacho se guardo, pero no se pudo descontar del inventario lo agregado: ' + errInv)
+      }) })
     }
 
     const parametroBase = `base_despacho_${despachoId}`
-    const { data: baseActualizada } = await supabase.from('configuracion').update({ valor: baseEntregada }).eq('parametro', parametroBase).select()
-    if (!baseActualizada || baseActualizada.length === 0) {
-      await supabase.from('configuracion').insert({ empresa_id: empresaId, parametro: parametroBase, valor: baseEntregada })
-    }
+    const hayBase = despachoIdActual ? await leer(supabase.from('configuracion').select('id').eq('parametro', parametroBase).eq('empresa_id', empresaId).limit(1)) : []
+    pasos.push(hayBase.length
+      ? { op: 'cambiar', tabla: 'configuracion', donde: { parametro: parametroBase, empresa_id: empresaId }, valores: { valor: String(baseEntregada) }, minimo: 1 }
+      : { op: 'crear', tabla: 'configuracion', filas: [{ empresa_id: empresaId, parametro: parametroBase, valor: String(baseEntregada) }] })
 
-    // La base sale de Efectivo cuando el despacho queda confirmado, y vuelve a
-    // entrar dentro del efectivo de la liquidacion. Antes solo se registraba la
-    // entrada, asi que cada base inflaba el saldo de Efectivo.
     if (estadoGuardar === 'despachado' && esProduccion) {
       // De que dia de produccion salio cada producto. Al confirmar se
       // reemplaza; al agregar producto se suma lo nuevo.
-      if (!modoAgregar) await supabase.from('lotes_salida').delete().eq('despacho_id', despachoId).eq('empresa_id', empresaId)
-      const filasLote = productos.flatMap(p => repartoDe(p.sku).map(x => ({ empresa_id: empresaId, despacho_id: despachoId, sku: p.sku, fecha_lote: x.fecha, cantidad: x.cantidad })))
-      if (filasLote.length) {
-        const { error: errLote } = await supabase.from('lotes_salida').insert(filasLote)
-        if (errLote) alert('El despacho se guardo, pero no se pudo guardar de que dia salio cada producto: ' + errLote.message)
-      }
+      if (!modoAgregar && despachoIdActual) pasos.push({ op: 'quitar', tabla: 'lotes_salida', donde: { despacho_id: despachoId, empresa_id: empresaId } })
+      pasos.push({ op: 'crear', tabla: 'lotes_salida', filas: productos.flatMap(p => repartoDe(p.sku).map(x => ({ empresa_id: empresaId, despacho_id: despachoId, sku: p.sku, fecha_lote: x.fecha, cantidad: x.cantidad }))) })
     }
     if (estadoGuardar === 'despachado') {
-      const fallo = await registrarSalidaBase(despachoId, fecha, empresaId)
-      if (fallo) alert('El despacho se guardo, pero no se pudo registrar la salida de la base en Caja: ' + fallo)
+      pasos.push(await pasoSalidaBase(despachoId, fecha, empresaId, avisos))
       // Bolsas de reparto: salida de inventario ligada al despacho. Los movimientos no se
       // borran: al reconfirmar se registra solo la diferencia contra lo ya anotado.
-      const { data: yaBolsas } = await supabase.from('inventario_mov').select('sku, cantidad, tipo_movimiento').eq('despacho_id', despachoId).like('referencia', 'Bolsas de reparto%').eq('empresa_id', empresaId)
+      const yaBolsas = await leer(supabase.from('inventario_mov').select('sku, cantidad, tipo_movimiento').eq('despacho_id', despachoId).like('referencia', 'Bolsas de reparto%').eq('empresa_id', empresaId))
       const previo = {}
-      ;(yaBolsas || []).forEach(m => { previo[m.sku] = (previo[m.sku] || 0) + (m.tipo_movimiento === 'salida' ? 1 : -1) * Number(m.cantidad || 0) })
-      const filasBolsas = bolsasProd.map(b => {
+      yaBolsas.forEach(m => { previo[m.sku] = (previo[m.sku] || 0) + (m.tipo_movimiento === 'salida' ? 1 : -1) * Number(m.cantidad || 0) })
+      pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: bolsasProd.map(b => {
         const nueva = parseFloat(bolsas[b.sku]) || 0
         const dif = modoAgregar ? nueva : nueva - (previo[b.sku] || 0)
         return dif ? { empresa_id: empresaId, sku: b.sku, cantidad: Math.abs(dif), fecha, tipo_movimiento: dif > 0 ? 'salida' : 'entrada', referencia: `Bolsas de reparto · ${rutaSeleccionada.nombre}${dif < 0 ? ' (corrección)' : ''}`, despacho_id: despachoId } : null
-      }).filter(Boolean)
-      if (filasBolsas.length) {
-        const { error: errB } = await supabase.from('inventario_mov').insert(filasBolsas)
-        if (errB) alert('El despacho se guardo, pero no se pudieron registrar las bolsas de reparto: ' + errB.message)
-      }
-      setBolsas({})
+      }).filter(Boolean) })
     }
+
+    enviadoRef.current = { despachoId, avisos }
+    terminarGuardado(await guardarOperacion({ tipo: 'despacho', firma, empresaId, usuario: usuario?.nombre, pasos }), estadoFinal)
+  }
+
+  const terminarGuardado = (r, estadoFinal) => {
+    if (!r.ok) {
+      // Lo anterior sí entró pero con otros datos: se vuelve a la lista, para
+      // que al abrirlo de nuevo se cambie ese y no se cree otro despacho.
+      alert(r.anterior ? 'El despacho sí había quedado guardado, con los datos de antes de su último cambio. Ábralo de la lista para cambiarlo.' : r.mensaje)
+      if (r.anterior) { hayEdicionUsuario.current = false; localStorage.removeItem(claveAutosaveNuevo(rutaSeleccionada.id)); setAutosavePendiente(null); setBolsas({}); volverAlInicio() }
+      return
+    }
+    const { despachoId, avisos } = enviadoRef.current
+    const estadoGuardar = modoAgregar ? 'despachado' : estadoFinal
+    setDespachoIdActual(despachoId)
+    if (estadoGuardar === 'despachado') setBolsas({})
+    if (avisos.length) alert('El despacho quedó guardado. Revise: ' + avisos.join('; ') + '.')
 
     localStorage.removeItem(claveAutosaveNuevo(rutaSeleccionada.id))
     localStorage.removeItem(claveAutosaveExistente(despachoId))
     hayEdicionUsuario.current = false
     setAutosavePendiente(null)
 
-    setGuardando(false)
     if (modoAgregar) {
       alert(`Se agregaron ${totalUnidades()} unidades adicionales a ${rutaSeleccionada.nombre}.`)
       setRutaSeleccionada(null)

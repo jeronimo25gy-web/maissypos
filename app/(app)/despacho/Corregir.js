@@ -2,8 +2,9 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
 import { getEmpresaId } from '@/lib/empresa'
+import { guardarOperacion, retomar, leer } from '@/lib/operacion'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
-import { anotarDiferenciaDespacho, calcularStockPorSku } from '@/lib/inventario-helpers'
+import { filasDiferenciaDespacho, calcularStockPorSku } from '@/lib/inventario-helpers'
 import { hayDe } from '@/lib/control-existencias'
 
 // Corregir un despacho que ya salió (solo Gerencia), de hoy o de otro día y
@@ -59,6 +60,10 @@ export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) 
     if (motivo.trim().length < 10) { setError('Escriba el motivo de la corrección (mínimo 10 caracteres): queda registrado con su nombre.'); return }
     if (cambios.some(c => !(c.despues >= 0))) { setError('Revise las cantidades.'); return }
     setGuardando(true); setError('')
+    // Si el guardado anterior se quedó sin respuesta, primero se aclara ese.
+    const firmaEnvio = JSON.stringify([despacho.id, cambios, motivo.trim()])
+    const previa = await retomar('corregir_despacho', firmaEnvio)
+    if (previa) { terminar(previa); return }
     const empresaId = getEmpresaId()
     // Lo que se sube sale de bodega: si no alcanza, avisa antes de guardar
     // (16 dic: se agregaron quesos sin que hubiera existencias).
@@ -70,62 +75,51 @@ export default function Corregir({ despacho, esProduccion, onCerrar, onListo }) 
       if (faltan.length) { setAvisoStock({ firma, texto: faltan.join(' · ') }); setGuardando(false); return }
     }
     setAvisoStock(null)
+    // Todo en un solo envío: el despacho, sus totales, la liquidación si ya
+    // estaba cerrada, la corrección con su motivo (corregir_despacho, solo
+    // Gerencia), los días de producción y el inventario. O queda todo o nada;
+    // si el despacho cambió mientras se corregía no se aplica nada.
+    let pasos
     try {
-      // Todo en una sola operación de la base (solo Gerencia): el despacho, sus
-      // totales, la liquidación si ya estaba cerrada y la corrección con su
-      // motivo. O queda todo o nada; si el despacho cambió mientras se corregía
-      // (o es un reintento de algo ya guardado) no se aplica nada (17 dic).
-      const { error: e } = await supabase.rpc('corregir_despacho', {
-        p_despacho: despacho.id,
-        p_cambios: cambios.map(c => ({ sku: c.sku, antes: c.antes, despues: c.despues })),
-        p_motivo: motivo.trim(),
-      })
-      if (e) throw e
-    } catch (e) {
-      setError('No se pudo guardar: ' + (e.message || e))
-      setGuardando(false)
-      return
-    }
-    // Ya quedó guardada. Lo que sigue mueve el inventario; si algo falla se
-    // avisa para ajustarlo en Ajustes de inventario (no se repite la corrección).
-    const pendientes = []
-    try {
+      pasos = [{ op: 'corregir_despacho', despacho_id: despacho.id, cambios: cambios.map(c => ({ sku: c.sku, antes: c.antes, despues: c.despues })), motivo: motivo.trim() }]
       for (const c of cambios) {
         // En la planta: lo que se suma sale del día más reciente; lo que se
         // quita vuelve primero al día más reciente.
         if (!esProduccion) continue
         const dif = c.despues - c.antes
         if (dif > 0) {
-          const { data: ult } = await supabase.from('inventario_mov').select('fecha').eq('empresa_id', empresaId).eq('sku', c.sku).eq('tipo_movimiento', 'entrada').ilike('referencia', 'Producci%').lte('fecha', obtenerFechaActual()).order('fecha', { ascending: false }).limit(1)
-          const { error: e } = await supabase.from('lotes_salida').insert({ empresa_id: empresaId, despacho_id: despacho.id, sku: c.sku, fecha_lote: ult?.[0]?.fecha || obtenerFechaActual(), cantidad: dif })
-          if (e) pendientes.push(`día de producción de ${nombre(c.sku)}`)
+          const ult = await leer(supabase.from('inventario_mov').select('fecha').eq('empresa_id', empresaId).eq('sku', c.sku).eq('tipo_movimiento', 'entrada').ilike('referencia', 'Producci%').lte('fecha', obtenerFechaActual()).order('fecha', { ascending: false }).limit(1))
+          pasos.push({ op: 'crear', tabla: 'lotes_salida', filas: [{ empresa_id: empresaId, despacho_id: despacho.id, sku: c.sku, fecha_lote: ult[0]?.fecha || obtenerFechaActual(), cantidad: dif }] })
         } else {
           let falta = -dif
-          const { data: filas } = await supabase.from('lotes_salida').select('id, cantidad').eq('despacho_id', despacho.id).eq('sku', c.sku).order('fecha_lote', { ascending: false })
-          for (const f of filas || []) {
+          const filas = await leer(supabase.from('lotes_salida').select('id, cantidad').eq('despacho_id', despacho.id).eq('sku', c.sku).order('fecha_lote', { ascending: false }))
+          for (const f of filas) {
             if (falta <= 0) break
             const quita = Math.min(falta, Number(f.cantidad))
-            const { error: e } = quita >= Number(f.cantidad)
-              ? await supabase.from('lotes_salida').delete().eq('id', f.id)
-              : await supabase.from('lotes_salida').update({ cantidad: Number(f.cantidad) - quita }).eq('id', f.id)
-            if (e) { pendientes.push(`día de producción de ${nombre(c.sku)}`); break }
+            const donde = { id: f.id, cantidad: f.cantidad }
+            pasos.push(quita >= Number(f.cantidad)
+              ? { op: 'quitar', tabla: 'lotes_salida', donde, minimo: 1 }
+              : { op: 'cambiar', tabla: 'lotes_salida', donde, valores: { cantidad: Number(f.cantidad) - quita }, minimo: 1 })
             falta -= quita
           }
         }
       }
       // Si el renglón ya estaba dentro del último conteo, la diferencia se
       // anota aparte para que sí mueva el inventario (ver lib/inventario-helpers).
-      const errInv = await anotarDiferenciaDespacho({
+      pasos.push({ op: 'crear', tabla: 'inventario_mov', filas: await filasDiferenciaDespacho({
         empresaId, despacho,
         cambios: cambios.map(c => ({ sku: c.sku, dif: c.despues - c.antes, creado: datos.det.find(d => d.sku === c.sku)?.created_at })),
         referencia: `Corrección de despacho · ${despacho.rutas?.nombre || 'ruta'} ${despacho.fecha}`,
-      })
-      if (errInv) pendientes.push('ajuste de inventario (' + errInv + ')')
+      }) })
     } catch (e) {
-      pendientes.push('ajuste de inventario (' + (e.message || e) + ')')
+      setError(e.message); setGuardando(false)
+      return
     }
-    if (pendientes.length) alert('La corrección quedó guardada, pero no se pudo completar: ' + pendientes.join(', ') + '. Ajústelo en Ajustes de inventario; no vuelva a guardar la corrección.')
+    terminar(await guardarOperacion({ tipo: 'corregir_despacho', firma: firmaEnvio, empresaId, pasos }))
+  }
+  const terminar = (r) => {
     setGuardando(false)
+    if (!r.ok) { setError(r.anterior ? 'La corrección anterior sí había quedado guardada. Cierre y vuelva a abrir el despacho para ver cómo quedó.' : r.mensaje); return }
     onListo()
   }
 
