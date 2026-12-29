@@ -10,11 +10,12 @@ import { C, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo, Pill } from '..
 import Usuarios from './Usuarios'
 import Empresa from './Empresa'
 import Parametros from './Parametros'
+import AvisosCelular from './AvisosCelular'
 
 // Configuración: empresa, usuarios y permisos, parámetros de operación,
 // facturación electrónica y mi cuenta. Gerencia administra todo; los demás
 // solo ven Mi cuenta. La pantalla de antes quedó en /configuracion-anterior.
-const SECCIONES = [['empresa', 'Empresa'], ['usuarios', 'Usuarios y permisos'], ['parametros', 'Parámetros de operación'], ['facturacion', 'Facturación electrónica'], ['cuenta', 'Mi cuenta']]
+const SECCIONES = [['empresa', 'Empresa'], ['usuarios', 'Usuarios y permisos'], ['parametros', 'Parámetros de operación'], ['facturacion', 'Facturación electrónica'], ['avisos', 'Avisos en el celular'], ['cuenta', 'Mi cuenta']]
 const SUPERADMINS = ['jero', 'kathe']
 
 export default function Configuracion() {
@@ -51,6 +52,7 @@ export default function Configuracion() {
             {sec === 'usuarios' && gerencia && <Usuarios adminActual={usuario} />}
             {sec === 'parametros' && gerencia && <Parametros />}
             {sec === 'facturacion' && gerencia && <Facturacion />}
+            {sec === 'avisos' && gerencia && <AvisosCelular />}
             {sec === 'cuenta' && <MiCuenta usuario={usuario} />}
           </div>
         </div>

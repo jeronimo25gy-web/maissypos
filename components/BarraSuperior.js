@@ -1,6 +1,7 @@
 'use client'
 import { useState, useEffect, useRef } from 'react'
 import Image from 'next/image'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useSidebar } from '@/contexts/SidebarContext'
 import Campanita from '@/components/Campanita'
@@ -54,6 +55,7 @@ export default function BarraSuperior({ usuario }) {
                 <b className="block text-[15px] truncate">{usuario?.nombre}</b>
                 <span className="block text-[13px]" style={{ color: '#5A5750' }}>{nombreRol(usuario)}</span>
               </div>
+              {usuario?.gerencia && <Link href="/configuracion?vista=avisos" onClick={() => { setCuenta(false); window.dispatchEvent(new CustomEvent('maissy:navegar', { detail: '/configuracion?vista=avisos' })) }} className="flex items-center rounded-xl px-2.5 min-h-[42px] text-[14px] font-bold hover:bg-[#F3F1EA]">Avisos en el celular</Link>}
               <button type="button" onClick={salir} className="w-full text-left rounded-xl px-2.5 min-h-[42px] text-[14px] font-bold hover:bg-[#F3F1EA]">Cerrar sesión</button>
             </div>
           )}

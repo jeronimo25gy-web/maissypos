@@ -6,7 +6,7 @@ import { createClient } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { registrarSesion } from '@/lib/sesion'
 import { setEmpresaId } from '@/lib/empresa'
-import { normalizarUsuario } from '@/lib/permisos'
+import { normalizarUsuario, inicioDe } from '@/lib/permisos'
 import { cargarEmpresasUsuario } from '@/lib/empresas-ui'
 import { cargarPendientes } from '@/lib/pendientes'
 
@@ -30,19 +30,7 @@ export default function Acceso({ enPanel = false }) {
   const [cambioClave, setCambioClave] = useState(null) // { perfil, nueva, confirmar }
   const router = useRouter()
 
-  const irSegunRol = (u) => {
-    if (u.rol === 'plataforma') {
-      router.push('/plataforma')
-    } else if (u.rol === 'vendedor') {
-      router.push('/mi-ruta')
-    } else if (u.rol === 'planta') {
-      router.push('/planta')
-    } else if (u.rol === 'admin') {
-      router.push('/ejecutivo')
-    } else {
-      router.push('/despacho')
-    }
-  }
+  const irSegunRol = (u) => router.push(inicioDe(u))
 
   // Olvide mi contrasena: si el usuario tiene correo real se le manda un
   // enlace; si tiene el correo interno de MaissyPOS, se le avisa a un
