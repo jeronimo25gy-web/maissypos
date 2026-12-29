@@ -72,16 +72,24 @@ export default function Historial() {
     const { data } = await query
     if (data) setDespachos(data)
     const ids = (data || []).map(d => d.id)
-    const [{ data: res }, { data: liq }, { data: prods }] = ids.length ? await Promise.all([
+    const [{ data: res }, { data: liq }, { data: prods }, { data: obs }] = ids.length ? await Promise.all([
       supabase.from('liquidaciones_detalle').select('despacho_id, efectivo, diferencia').in('despacho_id', ids).eq('empresa_id', getEmpresaId()),
       paginado(() => supabase.from('liquidaciones').select('despacho_id, sku, vendido_neto, efectivo_esperado').in('despacho_id', ids).eq('empresa_id', getEmpresaId())),
       supabase.from('productos').select('sku, nombre, orden_despacho').eq('empresa_id', getEmpresaId()),
-    ]) : [{ data: [] }, { data: [] }, { data: [] }]
+      paginado(() => supabase.from('obsequios').select('despacho_id, sku, cantidad, valor_unitario').in('despacho_id', ids).eq('empresa_id', getEmpresaId())),
+    ]) : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }]
     const vendidoPor = {}, porSku = {}
     ;(liq || []).forEach(l => {
       vendidoPor[l.despacho_id] = (vendidoPor[l.despacho_id] || 0) + Number(l.efectivo_esperado || 0)
       const x = (porSku[l.sku] = porSku[l.sku] || { sku: l.sku, und: 0, valor: 0 })
       x.und += Number(l.vendido_neto || 0); x.valor += Number(l.efectivo_esperado || 0)
+    })
+    // Lo obsequiado salió de la ruta pero no es venta: se descuenta igual que en
+    // Inicio, Reportes y Finanzas, para que todas las pantallas den el mismo valor.
+    ;(obs || []).forEach(o => {
+      const und = Number(o.cantidad || 0), valor = und * Number(o.valor_unitario || 0)
+      vendidoPor[o.despacho_id] = (vendidoPor[o.despacho_id] || 0) - valor
+      if (porSku[o.sku]) { porSku[o.sku].und -= und; porSku[o.sku].valor -= valor }
     })
     const nombres = Object.fromEntries((prods || []).map(p => [p.sku, p.nombre]))
     setVentasSku(Object.values(porSku).filter(x => x.und || x.valor).map(x => ({ ...x, nombre: nombres[x.sku] || x.sku })).sort((a, b) => b.valor - a.valor))

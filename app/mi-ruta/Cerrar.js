@@ -339,7 +339,7 @@ export default function Cerrar({ usuario, vendedor, onVolver, onEnviado }) {
       obsequios: lleno(obsequios, o => o.sku && parseFloat(o.cantidad) > 0),
       consumoPropio: lleno(consumoPropio, c => c.sku && parseFloat(c.cantidad) > 0),
       mercEnviada: lleno(mercEnviada, m => m.sku && parseFloat(m.cantidad) > 0),
-      resumen: { vendido: totalVendido, base, aEntregar, entregado, diferencia },
+      resumen: { vendido: totalVendido - totalObsequios, base, aEntregar, entregado, diferencia },
     }
     const { error } = await supabase.from('liquidaciones_borrador').upsert({
       empresa_id: empresaId, despacho_id: despachoSel.id, vendedor_id: vendedor.id, fecha: despachoSel.fecha, datos,
