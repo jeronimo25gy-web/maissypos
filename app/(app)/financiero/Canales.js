@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { cargarHistoriaCanales } from '@/lib/finanzas'
 import { C, $, titulo } from '../gastos/ui'
+import DetalleRenglon, { tieneDetalle } from './DetalleRenglon'
 
 // Cada canal y cada ruta por separado, para no decidir sobre un promedio
 // mezclado. La suma de los canales menos los gastos generales da el mismo
@@ -63,7 +64,10 @@ export function ResumenCanales({ canales, anteriores, onVer }) {
   )
 }
 
+const DE_RENGLON = { Ventas: 'dias', 'Mercancía': 'productos', Margen: 'productos', 'Gastos de ruta': 'gastos', Vendedor: 'vendedor', 'Pérdidas': 'perdidas' }
+
 function DetalleRuta({ r, antes, historia, mes }) {
+  const [renglon, setRenglon] = useState(null)
   const meses = [...(historia || []).map(h => ({ mes: h.mes, r: h.canales.flatMap(c => c.detalle).find(x => x.id === r.id) })), { mes, r }].filter(x => x.r).sort((a, b) => a.mes.localeCompare(b.mes))
   const tope = Math.max(1, ...meses.map(x => Math.abs(x.r.deja)))
   const lineas = [['Ventas', r.ventas, antes?.ventas], ['Mercancía', -r.costo, antes && -antes.costo], ['Margen', r.margen, antes?.margen, true],
@@ -73,14 +77,21 @@ function DetalleRuta({ r, antes, historia, mes }) {
     <div className="grid gap-4 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)] rounded-2xl p-3.5 mb-2" style={{ background: C.suave }}>
       <div>
         <div className="grid grid-cols-[minmax(0,1fr)_84px_84px] sm:grid-cols-[minmax(0,1fr)_104px_104px] gap-2 text-[12.5px] font-bold pb-1" style={{ color: C.gris }}><span /><span className="text-right first-letter:uppercase">{nombreMes(mes, true)}</span><span className="text-right">Mes anterior</span></div>
-        {lineas.map(([n, v, a, f]) => (
-          <div key={n} className="grid grid-cols-[minmax(0,1fr)_84px_84px] sm:grid-cols-[minmax(0,1fr)_104px_104px] gap-2 py-1.5 text-[12.5px] sm:text-sm tabular-nums" style={{ borderTop: `1px solid ${C.linea}` }}>
-            <span className={f ? 'font-bold' : ''}>{n}</span><b className="text-right" style={{ color: n === 'Utilidad' && v < 0 ? C.rojo : C.tinta }}>{$(v)}</b><span className="text-right" style={{ color: C.gris }}>{a != null ? $(a) : '—'}</span>
-          </div>
-        ))}
+        {lineas.map(([n, v, a, f]) => {
+          const abre = tieneDetalle(r, DE_RENGLON[n]), ab = abre && renglon === n
+          const Fila = abre ? 'button' : 'div'
+          return (
+            <Fila key={n} {...(abre ? { type: 'button', 'aria-expanded': ab, onClick: () => setRenglon(ab ? null : n) } : {})}
+              className={`w-full text-left grid grid-cols-[minmax(0,1fr)_84px_84px] sm:grid-cols-[minmax(0,1fr)_104px_104px] gap-2 py-1.5 min-h-[40px] items-center text-[12.5px] sm:text-sm tabular-nums ${abre ? 'hover:bg-white' : ''}`} style={{ borderTop: `1px solid ${C.linea}`, background: ab ? '#fff' : undefined }}>
+              <span className={`flex items-center gap-1.5 ${f ? 'font-bold' : ''}`}><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0 transition-transform" style={{ transform: ab ? 'rotate(90deg)' : 'none', visibility: abre ? 'visible' : 'hidden' }}><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>{n}</span>
+              <b className="text-right" style={{ color: n === 'Utilidad' && v < 0 ? C.rojo : C.tinta }}>{$(v)}</b><span className="text-right" style={{ color: C.gris }}>{a != null ? $(a) : '—'}</span>
+            </Fila>
+          )
+        })}
         {(r.obsequios > 0 || r.descuentos > 0) && <p className="text-[12.5px] pt-1.5" style={{ color: C.gris }}>Las ventas ya descuentan {[r.obsequios > 0 && `obsequios por ${$(r.obsequios)}`, r.descuentos > 0 && `descuentos por ${$(r.descuentos)}`].filter(Boolean).join(' y ')}</p>}
         {r.sinCosto > 0 && <p className="text-[12.5px] pt-1.5" style={{ color: C.rojo }}>{$(r.sinCosto)} vendidos en productos sin costo registrado</p>}
       </div>
+      {renglon && <div className="md:order-last md:col-span-2 min-w-0"><DetalleRenglon cual={DE_RENGLON[renglon]} r={r} antes={antes} /></div>}
       <div className="flex flex-col gap-2">
         <span className="text-[12.5px] font-bold" style={{ color: C.gris }}>Utilidad por mes</span>
         {meses.length < 2 && !historia ? <span className="text-sm" style={{ color: C.gris }}>Cargando…</span> : (
