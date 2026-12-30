@@ -5,7 +5,8 @@ import Link from 'next/link'
 import { getEmpresaId } from '@/lib/empresa'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
 import { PageHeader } from '@/components/ui'
-import { cargarRegistro, correrValidaciones, cargarRevisiones, revisar, respaldoDe, RESPALDOS, CONTRA, VALIDACIONES, MODULOS_AUDITORIA } from '@/lib/auditoria'
+import { invalidarPendientes } from '@/lib/pendientes'
+import { cargarRegistro, correrValidaciones, cargarRevisiones, revisar, respaldoDe, estaRevisado, cambiosPorRevisar, RESPALDOS, CONTRA, VALIDACIONES, MODULOS_AUDITORIA } from '@/lib/auditoria'
 
 // Auditoría: lo que Gerencia tiene por revisar (cambios de todos los módulos
 // con quién y por qué, y hallazgos de los controles), el historial de lo ya
@@ -25,9 +26,6 @@ const chip = (activo, onClick, contenido, key) => (
 const DIAS = 90
 const PESTANAS = [['revisar', 'Por revisar'], ['historial', 'Historial'], ['arquitectura', 'Diseño del módulo']]
 
-// Un cambio está revisado si su última revisión lo dice, o si la reapertura
-// ya se revisó en Liquidación.
-const estaRevisado = (clave, rev, e) => rev?.vigente[clave]?.estado === 'revisado' || (!rev?.vigente[clave] && !!e?.revisadoPor)
 const resumenCambio = (e) => [e.contexto, ...(e.cambios || []).map(c => `${c.que} ${c.antes} → ${c.despues}`)].filter(Boolean).join(' · ')
 
 export default function Auditoria() {
@@ -64,6 +62,8 @@ export default function Auditoria() {
   // Marca o devuelve; refresca sin recargar todo.
   const marcar = async (items, estado, nota) => {
     await revisar(getEmpresaId(), items, estado, nota)
+    invalidarPendientes()
+    window.dispatchEvent(new Event('maissy:pendientes'))
     await recargarRevisiones()
   }
 
@@ -123,7 +123,7 @@ function PorRevisar({ registro, valid, rev, marcar }) {
   if (!registro || !rev) return <p className="text-sm py-10 text-center" style={{ color: C.gris }}>Cargando…</p>
 
   const sinRevisar = registro.filter(e => !estaRevisado(e.id, rev, e))
-  const pendientes = sinRevisar.filter(e => !e.respaldo)
+  const pendientes = cambiosPorRevisar(registro, rev)
   const comprobados = sinRevisar.filter(e => e.respaldo)
   const falta = (e) => e.calidad !== 'ok' || !e.persona
   const lista = pendientes.filter(e => (!modulo || e.modulo === modulo) && (!soloFaltas || falta(e)))

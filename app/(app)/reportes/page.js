@@ -6,15 +6,24 @@ import { getEmpresaId } from '@/lib/empresa'
 import { puedeVerModulo } from '@/lib/permisos'
 import { PageHeader } from '@/components/ui'
 import Exportar from '@/components/Exportar'
+import CampoMes from '@/components/CampoMes'
+import CampoAnio from '@/components/CampoAnio'
+import FaltaPorRegistrar from '@/components/FaltaPorRegistrar'
+import { obtenerFechaActual } from '@/lib/supabase-helpers'
+import { cargarInforme, seccionesInforme, lineas, gastosDe, nombreDeMes } from '@/lib/informe-periodo'
 import { INDICADORES, AREAS, PROXIMOS, aplica, contexto, rangoPeriodo, historia, calcular, estadoCon, textoMeta, cargarMetas, guardarMeta, cargarOcultos, guardarOcultos } from '@/lib/indicadores'
 
-// Reportes: tablero de indicadores. Cada uno con su meta (la ponen en la
+// Reportes, de una empresa o del grupo: el informe del mes, de 3 meses o del año
+// (estado de resultados, mes por mes y lo que falta por registrar) y debajo el
+// tablero de indicadores del mismo periodo. Cada indicador con su meta (la ponen en la
 // transición), un color, la tendencia de los últimos meses y, al abrirlo, cómo
 // se calcula, cómo va cada ruta o referencia, qué hacer y su gráfica.
 const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)', rojoF: 'var(--rojo-suave)', amarillo: 'var(--acento)', ambar: '#8A5A00', ambarF: '#FFF4CC', verde: '#2E5E3A', verdeF: '#E6F0E8' }
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
 const ESTADO = { verde: ['En la meta', C.verdeF, C.verde, C.verde], ambar: ['Cerca', C.ambarF, C.ambar, C.amarillo], rojo: ['Lejos', C.rojoF, C.rojo, C.rojo], gris: ['Midiendo', C.suave, C.gris, '#B9B3A3'], sin: ['Sin meta', C.suave, C.gris, C.tinta] }
-const PERIODOS = [['semana', 'Esta semana'], ['mes', 'Este mes'], ['pasado', 'Mes pasado'], ['tres', '3 meses']]
+const PERIODOS = [['semana', 'Esta semana'], ['mes', 'Mes'], ['tres', '3 meses'], ['anio', 'Año']]
+const $ = (n) => (n < 0 ? '−' : '') + '$' + Math.abs(Math.round(n || 0)).toLocaleString('es-CO')
+const pct = (a, b) => b ? `${a / b * 100 <= -0.05 ? '−' : ''}${Math.abs(a / b * 100).toLocaleString('es-CO', { maximumFractionDigits: 1 })}%` : '—'
 const corto = (n) => (n || '').replace(/ S\.?A\.?S\.?$/i, '').replace(/ Maissy$/i, '')
 
 export default function Reportes() {
@@ -23,6 +32,9 @@ export default function Reportes() {
   const [empresas, setEmpresas] = useState([])
   const [sel, setSel] = useState(null)
   const [periodo, setPeriodo] = useState('mes')
+  const [mes, setMes] = useState(obtenerFechaActual().slice(0, 7))
+  const [anio, setAnio] = useState(obtenerFechaActual().slice(0, 4))
+  const [inf, setInf] = useState(null) // null: cargando; { error } si falló
   const [res, setRes] = useState({})
   const [metas, setMetas] = useState({})
   const [hist, setHist] = useState({}) // id -> { meses: [{etiqueta, valor}], semanas }
@@ -39,12 +51,22 @@ export default function Reportes() {
     supabase.from('empresas').select('id, nombre, modelos').eq('activo', true).order('nombre').then(({ data }) => {
       const acc = (data || []).filter(e => !u.empresas || u.empresas.includes(e.id))
       setEmpresas(acc)
-      setSel(acc.length > 1 ? 'grupo' : acc[0]?.id || getEmpresaId())
+      // Abre en la empresa en la que se está trabajando; el grupo se escoge.
+      setSel(acc.some(e => e.id === getEmpresaId()) ? getEmpresaId() : acc[0]?.id || getEmpresaId())
     })
   }, [router])
 
   const ids = sel === 'grupo' ? empresas.map(e => e.id) : sel ? [sel] : []
-  const rango = rangoPeriodo(periodo)
+  const rango = rangoPeriodo(periodo, periodo === 'anio' ? anio : mes)
+
+  // El informe va mes por mes: la semana no tiene nómina ni gastos completos.
+  useEffect(() => {
+    if (!ids.length || !empresas.length || periodo === 'semana') return
+    let vivo = true
+    setInf(null)
+    cargarInforme(empresas.filter(e => ids.includes(e.id)), empresas, rango.desde, rango.hasta).then(x => vivo && setInf(x)).catch(err => vivo && setInf({ error: err.message }))
+    return () => { vivo = false }
+  }, [sel, periodo, rango.desde, empresas.length]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!ids.length || !empresas.length) return
@@ -65,7 +87,7 @@ export default function Reportes() {
       }
     })
     return () => { vivo = false }
-  }, [sel, periodo, empresas.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sel, periodo, rango.desde, empresas.length]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Semanas: solo cuando abren el indicador.
   useEffect(() => {
@@ -93,14 +115,21 @@ export default function Reportes() {
   lista.forEach(k => { const e = estadoDe(k); if (e) cuenta[e]++ })
   const nombreEmpresa = sel === 'grupo' ? 'Maissy Group' : empresas.find(e => e.id === sel)?.nombre
 
-  const armar = () => ({
-    titulo: 'Indicadores', empresa: nombreEmpresa, periodo: `${rango.nombre.replace(/^./, c => c.toUpperCase())}`,
+  const parcial = rango.hasta === obtenerFechaActual()
+  const conInforme = periodo !== 'semana'
+  const armar = () => {
+    if (conInforme && !inf) { alert('El informe todavía está cargando'); return null }
+    if (conInforme && inf.error) throw new Error(inf.error)
+    return {
+    titulo: { semana: 'Indicadores de la semana', mes: 'Informe del mes', tres: 'Informe de 3 meses', anio: 'Informe anual' }[periodo], empresa: nombreEmpresa, periodo: `${rango.nombre}${parcial ? ' · hasta hoy' : ''}`,
     secciones: [
-      { titulo: 'Resumen', kpis: [['verde', 'En la meta'], ['ambar', 'Cerca de la meta'], ['rojo', 'Lejos de la meta'], ['sin', 'Sin meta o midiendo']].map(([e, n]) => ({ rotulo: n, valor: String(e === 'sin' ? cuenta.sin + cuenta.gris : cuenta[e]), valorNumero: e === 'sin' ? cuenta.sin + cuenta.gris : cuenta[e] })) },
+      ...(conInforme ? seccionesInforme(inf) : []),
+      { titulo: 'Indicadores', kpis: [['verde', 'En la meta'], ['ambar', 'Cerca de la meta'], ['rojo', 'Lejos de la meta'], ['sin', 'Sin meta o midiendo']].map(([e, n]) => ({ rotulo: n, valor: String(e === 'sin' ? cuenta.sin + cuenta.gris : cuenta[e]), valorNumero: e === 'sin' ? cuenta.sin + cuenta.gris : cuenta[e] })) },
       ...AREAS.map(a => ({ titulo: a, tabla: { columnas: [{ titulo: 'Indicador' }, { titulo: 'Resultado' }, { titulo: 'Meta' }, { titulo: 'Estado' }, { titulo: 'Qué hacer' }],
-        filas: lista.filter(k => k.area === a && res[k.id]).map(k => [k.nombre, res[k.id].texto, res[k.id].metaTexto || textoMeta(k, metaDe(k)), ESTADO[estadoDe(k)][0], k.hacer(res[k.id], metaDe(k))]) } })).filter(s => s.tabla.filas.length),
+        filas: lista.filter(k => k.area === a && res[k.id]).map(k => [k.nombre, res[k.id].texto + (/^(Solo|Dato de hoy)/.test(res[k.id].sig || '') ? ` (${res[k.id].sig.split(' · ')[0].toLowerCase()})` : ''), res[k.id].metaTexto || textoMeta(k, metaDe(k)), ESTADO[estadoDe(k)][0], accion(k, res[k.id], metaDe(k))]) } })).filter(s => s.tabla.filas.length),
     ],
-  })
+    }
+  }
 
   return (
     <div style={{ background: C.fondo, color: C.tinta }} className="min-h-screen">
@@ -108,10 +137,14 @@ export default function Reportes() {
       <div className="p-4 max-w-6xl mx-auto flex flex-col gap-4">
         <div className="bg-white rounded-[18px] p-3 flex gap-2.5 flex-wrap items-center">
           <Segmento opciones={PERIODOS} valor={periodo} onCambio={setPeriodo} etiqueta="Periodo" />
+          {periodo === 'mes' && <CampoMes value={mes} max={obtenerFechaActual().slice(0, 7)} onChange={e => e.target.value && setMes(e.target.value)} className="h-11 rounded-xl border-2 text-sm font-bold bg-white" style={{ borderColor: C.linea }} />}
+          {periodo === 'anio' && <CampoAnio value={anio} max={obtenerFechaActual().slice(0, 4)} onChange={setAnio} />}
           {empresas.length > 1 && <Segmento opciones={[...empresas.map(e => [e.id, corto(e.nombre)]), ['grupo', 'Grupo']]} valor={sel} onCambio={setSel} etiqueta="Empresa" />}
-          <span className="text-[13px] ml-auto" style={{ color: C.gris }}>{rango.nombre.replace(/^./, c => c.toUpperCase())}{periodo === 'mes' || periodo === 'semana' ? ` · hasta hoy` : ''}</span>
+          <span className="text-[13px] ml-auto" style={{ color: C.gris }}>{rango.nombre}{parcial ? ' · hasta hoy' : ''}</span>
           <button type="button" onClick={() => setAgregando(!agregando)} aria-expanded={agregando} className="rounded-xl min-h-[40px] px-3.5 text-sm font-bold" style={{ background: C.suave }}>Agregar indicadores</button>
         </div>
+
+        {conInforme && <Informe inf={inf} periodo={periodo} grupo={sel === 'grupo'} rango={rango} />}
 
         {agregando && (
           <div className="bg-white rounded-[18px] p-4 flex flex-col gap-3" style={{ boxShadow: `inset 0 0 0 2.5px ${C.tinta}` }}>
@@ -167,6 +200,70 @@ export default function Reportes() {
         {!lista.length && <p className="text-center py-16" style={{ color: C.gris }}>Cargando…</p>}
       </div>
     </div>
+  )
+}
+
+// Sin dato o sin meta no se dice que todo está bien.
+const accion = (k, r, meta) => {
+  if (r.texto === 'Sin dato' && !/^Midiendo/.test(r.metaTexto || '')) return 'Sin datos en el periodo.'
+  const t = k.hacer(r, meta)
+  return meta == null && /^Dentro de la meta/.test(t) ? 'Sin meta definida.' : t
+}
+
+// El informe del periodo: resultado, lo que falta, mes por mes y por empresa.
+function Informe({ inf, periodo, grupo, rango }) {
+  if (!inf) return <div className="bg-white rounded-[18px] p-6 text-center text-sm" style={{ color: C.gris }}>{periodo === 'anio' ? 'Armando el año…' : 'Armando el informe…'}</div>
+  if (inf.error) return <div className="rounded-[18px] p-4 text-sm font-bold" style={{ background: C.rojoF, color: C.rojo }}>No se pudo armar el informe: {inf.error}</div>
+  if (!inf.porMes.length) return <div className="bg-white rounded-[18px] p-6 text-center text-sm" style={{ color: C.gris }}>Sin registros en este periodo</div>
+  const t = inf.total
+  const desde = inf.desdeRegistro > rango.desde ? new Date(inf.desdeRegistro + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' }) : null
+  return (
+    <>
+      <div className="grid gap-3 lg:grid-cols-2 items-start">
+        <section className="bg-white rounded-[18px] p-4 flex flex-col min-w-0">
+          <div className="flex justify-between items-baseline gap-2 flex-wrap pb-1"><h2 className="text-[17px] font-extrabold" style={titulo}>Estado de resultados</h2>
+            {desde && <span className="text-[13px]" style={{ color: C.gris }}>Con registros desde el {desde}</span>}</div>
+          {lineas(t).map(p => (
+            <div key={p.rotulo} className="grid gap-3 py-2 text-sm border-t items-baseline" style={{ gridTemplateColumns: 'minmax(0,1fr) auto 52px', borderColor: p.tipo === 'total' ? C.tinta : C.linea, borderTopWidth: p.tipo === 'total' ? 2 : 1 }}>
+              <span className={p.tipo === 'resta' ? '' : 'font-bold'}>{p.rotulo}</span>
+              <b className="tabular-nums text-right" style={{ color: p.tipo === 'total' && p.valor < 0 ? C.rojo : C.tinta }}>{$(p.valor)}</b>
+              <span className="tabular-nums text-right text-[12.5px]" style={{ color: C.gris }}>{pct(p.valor, t.ventas)}</span>
+            </div>
+          ))}
+          {inf.internas > 0 && <span className="text-[13px] pt-1" style={{ color: C.gris }}>Sin {$(inf.internas)} vendidos entre las empresas</span>}
+        </section>
+        <FaltaPorRegistrar falta={inf.falta} resultado={t.resultado} conEmpresa={grupo} />
+      </div>
+      {inf.porEmpresa.length > 0 && <Cuadro nombre="Por empresa" primera="Empresa" filas={inf.porEmpresa.map(p => [corto(p.empresa.nombre), p])} />}
+      {inf.porMes.length > 1 && <Cuadro nombre="Mes por mes" primera="Mes" filas={inf.porMes.map(m => [`${nombreDeMes(m.mes)}${periodo === 'anio' ? '' : ' ' + m.mes.slice(0, 4)}`, m])} total={t} />}
+    </>
+  )
+}
+
+// Con espacio es tabla; en el celular, una ficha por renglón.
+function Cuadro({ nombre, primera, filas, total }) {
+  const cols = [['Ventas', p => $(p.ventas)], ['Margen', p => $(p.ventas - p.costo)], ['Nómina', p => $(p.nomina)], ['Gastos', p => $(gastosDe(p))], ['Resultado', p => $(p.resultado)], ['% de la venta', p => pct(p.resultado, p.ventas)]]
+  const todas = [...filas, ...(total ? [['Total', total]] : [])]
+  const rojo = (n, p) => (n === 'Resultado' || n.startsWith('%')) && p.resultado < 0 ? C.rojo : C.tinta
+  return (
+    <section className="bg-white rounded-[18px] p-4 min-w-0">
+      <h2 className="text-[17px] font-extrabold pb-1" style={titulo}>{nombre}</h2>
+      <table className="hidden md:table w-full text-sm">
+        <thead><tr>{[primera, ...cols.map(c => c[0])].map((c, i) => <th key={c} scope="col" className={`py-2 text-[12.5px] font-bold ${i ? 'text-right' : 'text-left'}`} style={{ color: C.gris }}>{c}</th>)}</tr></thead>
+        <tbody>{todas.map(([n, p]) => (
+          <tr key={n} className={`border-t ${n === 'Total' ? 'font-extrabold' : ''}`} style={{ borderColor: n === 'Total' ? C.tinta : C.linea }}>
+            <th scope="row" className="py-2.5 text-left font-bold">{n}</th>
+            {cols.map(([c, v]) => <td key={c} className={`py-2.5 text-right tabular-nums ${c === 'Resultado' ? 'font-extrabold' : ''}`} style={{ color: rojo(c, p) }}>{v(p)}</td>)}
+          </tr>
+        ))}</tbody>
+      </table>
+      <div className="md:hidden flex flex-col">{todas.map(([n, p]) => (
+        <div key={n} className="py-3 border-t flex flex-col gap-1" style={{ borderColor: n === 'Total' ? C.tinta : C.linea }}>
+          <div className="flex justify-between gap-3 text-[15px]"><b>{n}</b><b className="tabular-nums" style={{ color: rojo('Resultado', p) }}>{$(p.resultado)} · {pct(p.resultado, p.ventas)}</b></div>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-[13px]">{cols.slice(0, 4).map(([c, v]) => <span key={c} className="flex justify-between gap-2"><span style={{ color: C.gris }}>{c}</span><span className="tabular-nums">{v(p)}</span></span>)}</div>
+        </div>
+      ))}</div>
+    </section>
   )
 }
 
@@ -247,7 +344,7 @@ function Detalle({ k, r, meta, estado, hist, usuario, onMeta, onQuitar }) {
         <h3 className="text-xl font-extrabold" style={titulo}>{r.texto} · {(r.metaTexto || textoMeta(k, metaN)).replace(/^Meta: /, 'meta ')}</h3>
         <span className="text-[13px]" style={{ color: C.gris }}>{r.sig}</span>
         <span className="text-[11.5px] font-extrabold uppercase tracking-wider pt-2" style={{ color: C.gris }}>Acción recomendada</span>
-        <div className="rounded-2xl px-4 py-3 text-sm" style={{ background: estado === 'verde' ? C.verdeF : C.ambarF }}>{k.hacer(r, metaN)}</div>
+        <div className="rounded-2xl px-4 py-3 text-sm" style={{ background: estado === 'verde' ? C.verdeF : C.ambarF }}>{accion(k, r, metaN)}</div>
         {!k.metaPropia && (
           <div className="flex gap-2 items-center flex-wrap pt-1">
             <input inputMode="decimal" value={nueva} onChange={e => setNueva(e.target.value)} placeholder={metaN != null ? `Meta actual: ${metaN.toLocaleString('es-CO')}` : 'Poner la meta'}

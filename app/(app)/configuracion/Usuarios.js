@@ -313,7 +313,7 @@ function TareasPorRol({ usuario }) {
   const [guardando, setGuardando] = useState(false)
   useEffect(() => { cargarRepartoTareas().then(setReparto) }, [])
   if (!reparto || !modelos) return null
-  const tipos = TIPOS_TAREA.filter(t => !MODELOS_TAREA[t.id] || MODELOS_TAREA[t.id].some(x => modelos.includes(x)))
+  const tipos = TIPOS_TAREA.filter(t => !t.fijo).filter(t => !MODELOS_TAREA[t.id] || MODELOS_TAREA[t.id].some(x => modelos.includes(x)))
   const alternar = (tipo) => { setReparto(r => ({ ...r, [tipo]: r[tipo].includes(rol) ? r[tipo].filter(x => x !== rol) : [...r[tipo], rol] })); setCambios(true) }
   const guardar = async () => {
     setGuardando(true)

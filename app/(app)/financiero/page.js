@@ -16,6 +16,8 @@ import { cargarEmpresa, cargarResultado, cargarCaja, cargarFlujo, cargarMetas, m
 import CampoFecha from '@/components/CampoFecha'
 import { tipoMovimiento } from '@/lib/tesoreria-tipos'
 import CampoMes from '@/components/CampoMes'
+import FaltaPorRegistrar from '@/components/FaltaPorRegistrar'
+import { cargarFalta } from '@/lib/informe-periodo'
 
 // Finanzas: cuatro preguntas. ¿Cuánto ganamos? (resultado del mes con el
 // costo de lo vendido), ¿dónde está la plata? (caja y bancos), ¿cómo va a estar
@@ -42,6 +44,7 @@ export default function Finanzas() {
   const [mes, setMes] = useState(hoy.slice(0, 7))
   const [res, setRes] = useState(null)
   const [resAnt, setResAnt] = useState(null)
+  const [falta, setFalta] = useState(null)
   const [caja, setCaja] = useState(null)
   const [flujo, setFlujo] = useState(null)
   const [metas, setMetas] = useState(null)
@@ -54,13 +57,13 @@ export default function Finanzas() {
     try {
       const emp = await cargarEmpresa()
       setEmpresa(emp)
-      setRes(null); setResAnt(null); setMetas(null); setFlujo(null)
+      setRes(null); setResAnt(null); setMetas(null); setFlujo(null); setFalta(null)
       const [r, ra, c, m] = await Promise.all([cargarResultado(mes, emp), cargarResultado(mesAnterior(mes), emp), cargarCaja(mes), cargarMetas(mes)])
       if (pedido !== ultimoPedido.current) return
       setRes(r); setResAnt(ra?.ventas ? ra : null); setCaja(c); setMetas(m)
-      const fl = await cargarFlujo(mes, c)
+      const [fl, inf] = await Promise.all([cargarFlujo(mes, c), cargarFalta(emp, mes, r)])
       if (pedido !== ultimoPedido.current) return
-      setFlujo(fl)
+      setFlujo(fl); setFalta(inf)
       setError('')
     } catch (e) { setError(e.message) }
   }, [mes])
@@ -85,10 +88,11 @@ export default function Finanzas() {
         { rotulo: 'Resultado', valor: $(res.resultado), valorNumero: res.resultado, nota: pctRes != null ? `${pctRes < 0 ? '−' : ''}${Math.abs(pctRes).toLocaleString('es-CO', { maximumFractionDigits: 1 })}% de las ventas` : '' },
         { rotulo: 'Mes anterior', valor: resAnt ? $(resAnt.resultado) : '—', valorNumero: resAnt?.resultado, nota: pctAnt != null ? `${pctAnt < 0 ? '−' : ''}${Math.abs(pctAnt).toLocaleString('es-CO', { maximumFractionDigits: 1 })}% de las ventas` : '' },
       ], cascada: cascadaDe(res), nota: `${res.costo.nota}${res.costo.incompleto ? ' (incompleto: faltan costos de algunos productos)' : ''}. Las ventas entre empresas del grupo cuentan como ventas de cada empresa.` },
+      ...(falta?.length ? [{ titulo: 'Falta por registrar', tabla: { columnas: [{ titulo: 'Qué falta' }, { titulo: 'Detalle' }, { titulo: 'Valor estimado', tipo: 'pesos' }], filas: falta.map(f => [f.titulo, f.detalle, f.valor ?? null]) } }] : []),
       ...(res.costo.canales?.length ? [{ titulo: 'Resultado por canal', tabla: { columnas: [{ titulo: 'Canal' }, { titulo: 'Ventas', tipo: 'pesos' }, { titulo: 'Costo', tipo: 'pesos' }, { titulo: 'Margen', tipo: 'pesos' }, { titulo: 'Margen %', tipo: 'pct' }, { titulo: 'Reparto y vendedor', tipo: 'pesos' }, { titulo: 'Pérdidas', tipo: 'pesos' }, { titulo: 'Utilidad', tipo: 'pesos' }],
         filas: res.costo.canales.flatMap(c => [[c.nombre, c.ventas, c.costo, c.margen, c.pct, c.reparto, c.otros, c.deja], ...(c.detalle.length > 1 ? c.detalle.map(r => [`   ${r.nombre}`, r.ventas, r.costo, r.margen, r.pct, r.reparto, r.otros, r.deja]) : [])]) } }] : []),
       { titulo: 'Gastos del mes', tabla: { columnas: [{ titulo: 'Tipo' }, { titulo: 'Categoría' }, { titulo: 'Valor', tipo: 'pesos' }],
-        filas: [...res.gastosRuta.map(([k, v]) => ['Ruta', k, v]), ...res.planta.map(([k, v]) => ['Planta', k, v]), ...res.admin.map(([k, v]) => ['Administrativo', k, v]), ...(res.nominaPagada ? [['Nómina', 'Pagos del mes', res.nominaPagada]] : []), ...(res.prestaciones ? [['Nómina', 'Aportes y prestaciones', res.prestaciones]] : [])] } },
+        filas: [...res.gastosRuta.map(([k, v]) => ['Ruta', k, v]), ...res.planta.map(([k, v]) => ['Planta', k, v]), ...res.admin.map(([k, v]) => ['Administrativo', k, v]), ...(res.nominaPagada ? [['Nómina', 'Quincenas del mes', res.nominaPagada]] : []), ...(res.prestaciones ? [['Nómina', 'Aportes y prestaciones', res.prestaciones]] : [])] } },
       { titulo: 'Caja y bancos', kpis: [{ rotulo: 'Total', valor: $(caja.total), valorNumero: caja.total }, { rotulo: 'Efectivo', valor: $(caja.efectivo), valorNumero: caja.efectivo }, { rotulo: 'Bancos', valor: $(caja.bancos), valorNumero: caja.bancos }],
         tabla: { columnas: [{ titulo: 'Cuenta' }, { titulo: 'Tipo' }, { titulo: 'Saldo', tipo: 'pesos' }], filas: caja.cuentas.map(c => [c.nombre, c.tipo === 'efectivo' ? 'Efectivo' : 'Banco', c.saldo]), total: ['Total', '', caja.total] } },
       ...(flujo?.viene?.length && !flujo.sinDatos ? [{ titulo: 'Próximos 30 días', tabla: { columnas: [{ titulo: 'Fecha' }, { titulo: 'Concepto' }, { titulo: 'Valor', tipo: 'pesos' }, { titulo: 'Caja después', tipo: 'pesos' }],
@@ -161,7 +165,7 @@ export default function Finanzas() {
           </label>}
         </div>
 
-        {tab === 'res' && <Resultado res={res} resAnt={resAnt} onVerRutas={() => setTab('canales')} />}
+        {tab === 'res' && <Resultado res={res} resAnt={resAnt} falta={falta} onVerRutas={() => setTab('canales')} />}
         {tab === 'canales' && <RutasCanales res={res} resAnt={resAnt} mes={mes} empresa={empresa} />}
         {tab === 'caja' && <Caja caja={caja} usuario={usuario} recargar={cargar} />}
         {tab === 'flujo' && <Flujo flujo={flujo} caja={caja} mes={mes} />}
@@ -196,7 +200,7 @@ function Kpi({ rotulo, valor, nota, color }) {
   )
 }
 
-function Resultado({ res, resAnt, onVerRutas }) {
+function Resultado({ res, resAnt, falta, onVerRutas }) {
   if (!res) return <p className="text-center py-16" style={{ color: C.gris }}>Cargando…</p>
   const pasos = cascadaDe(res)
   const ant = resAnt ? Object.fromEntries(cascadaDe(resAnt).map(p => [p.rotulo, p.valor])) : {}
@@ -206,8 +210,6 @@ function Resultado({ res, resAnt, onVerRutas }) {
   const gas = gasolina(res.gastosRuta), gasAnt = resAnt ? gasolina(resAnt.gastosRuta) : 0
   const avisos = []
   if (gas && gasAnt && res.ventas && resAnt?.ventas && (gas / res.ventas) > (gasAnt / resAnt.ventas) * 1.1) avisos.push(['ambar', `La gasolina pesa más que el mes anterior: ${(gas / res.ventas * 100).toFixed(1).replace('.', ',')}% de las ventas contra ${(gasAnt / resAnt.ventas * 100).toFixed(1).replace('.', ',')}%.`])
-  if (res.costo.incompleto) avisos.push(['ambar', 'El costo de lo vendido está incompleto: hay productos sin costo de compra o sin datos en Costos. El resultado real es un poco menor.'])
-  if (!res.nominaPagos) avisos.push(['ambar', 'Este mes no hay pagos de nómina registrados; el resultado no la incluye.'])
   if (res.inventario && (res.inventario.faltante || res.inventario.sobrante)) avisos.push(['gris', `Diferencias de inventario: faltantes por ${$(res.inventario.faltante)} y sobrantes por ${$(res.inventario.sobrante)}, al costo${res.inventario.recuperado ? `; ${$(res.inventario.recuperado)} cargados a empleados se descuentan en nómina` : ''}. Son los ajustes aprobados al contar; no mueven caja.${res.inventario.incompleto ? ' Algunos productos no tienen costo y no se valoraron.' : ''}`])
   if (res.obsequiosRuta || res.descuentosRuta) avisos.push(['gris', `Las ventas de rutas ya descuentan obsequios por ${$(res.obsequiosRuta)} y descuentos por ${$(res.descuentosRuta)}: salieron en la liquidación pero no se cobraron.`])
   if (res.capitalObligaciones) avisos.push(['gris', `Pagos a capital de obligaciones en el mes: ${$(res.capitalObligaciones)}. Bajan la deuda y salen de caja, pero no son gasto; solo los intereses entran al resultado.`])
@@ -232,11 +234,12 @@ function Resultado({ res, resAnt, onVerRutas }) {
           )
         })}
       </div>
+      <FaltaPorRegistrar falta={falta} resultado={res.resultado} />
       {res.costo.canales?.length > 0 && <ResumenCanales canales={res.costo.canales} anteriores={resAnt?.costo?.canales} onVer={onVerRutas} />}
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] items-start">
         <div className={tarjeta + ' flex flex-col'}>
           <h3 className="text-[17px] font-extrabold pb-1" style={titulo}>Gastos del mes por categoría</h3>
-          {[...res.gastosRuta.map(([k, v]) => ['Ruta', k, v]), ...res.planta.map(([k, v]) => ['Planta', k, v]), ...res.admin.map(([k, v]) => ['Admin.', k, v]), ...(res.nominaPagada ? [['Nómina', 'Pagos del mes', res.nominaPagada]] : []), ...(res.prestaciones ? [['Nómina', 'Aportes y prestaciones', res.prestaciones]] : [])]
+          {[...res.gastosRuta.map(([k, v]) => ['Ruta', k, v]), ...res.planta.map(([k, v]) => ['Planta', k, v]), ...res.admin.map(([k, v]) => ['Admin.', k, v]), ...(res.nominaPagada ? [['Nómina', 'Quincenas del mes', res.nominaPagada]] : []), ...(res.prestaciones ? [['Nómina', 'Aportes y prestaciones', res.prestaciones]] : [])]
             .map(([t, k, v], i) => (
               <div key={i} className="grid gap-2.5 items-center py-2 border-t first:border-t-0 text-sm" style={{ borderColor: C.linea, gridTemplateColumns: '64px minmax(0,1fr) auto' }}>
                 <span className="text-[12.5px]" style={{ color: C.gris }}>{t}</span><span>{k}</span><b className="tabular-nums">{$(v)}</b>
