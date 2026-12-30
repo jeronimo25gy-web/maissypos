@@ -22,7 +22,7 @@ import { pesos, pesosCorto } from '@/components/Graficas'
 
 // Inicio: vista previa del negocio. Lo mas importante primero (la venta de hoy
 // y su tendencia), despues lo que viene, las tareas y las rutas. Cada bloque
-// abre su modulo. El de antes quedo en /inicio-anterior.
+// abre su modulo.
 const C = { tinta: '#1C1B19', gris: '#5A5750', hoja: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)', amarillo: 'var(--acento)', verde: '#2E5E3A', suaveHeroe: 'var(--heroe-suave)', lineaHeroe: 'var(--heroe-linea)' }
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
 const sumar = (f, d) => { const x = new Date(f + 'T12:00:00'); x.setDate(x.getDate() + d); return x.toLocaleDateString('en-CA') }

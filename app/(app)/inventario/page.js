@@ -20,7 +20,6 @@ import CampoFecha from '@/components/CampoFecha'
 // Inventario: existencias, cobertura en días, unidades en ruta, pedido para un
 // día con alertas por ruta, baja rotación y bolsas de reparto (Distri); producto
 // terminado y materias primas (Arepas); y la bodega interna del grupo.
-// La pantalla de antes quedó en /inventario-anterior.
 const fmt$ = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO')
 const num = (n, d = 1) => Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: d })
 const sumarDias = (f, n) => { const d = new Date(f + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA') }

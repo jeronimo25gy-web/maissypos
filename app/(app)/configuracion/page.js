@@ -14,7 +14,7 @@ import AvisosCelular from './AvisosCelular'
 
 // Configuración: empresa, usuarios y permisos, parámetros de operación,
 // facturación electrónica y mi cuenta. Gerencia administra todo; los demás
-// solo ven Mi cuenta. La pantalla de antes quedó en /configuracion-anterior.
+// solo ven Mi cuenta.
 const SECCIONES = [['empresa', 'Empresa'], ['usuarios', 'Usuarios y permisos'], ['parametros', 'Parámetros de operación'], ['facturacion', 'Facturación electrónica'], ['avisos', 'Avisos en el celular'], ['cuenta', 'Mi cuenta']]
 const SUPERADMINS = ['jero', 'kathe']
 

@@ -26,7 +26,6 @@ import { paginado } from '../../../lib/paginar'
 // edificio es una parada con sus apartamentos adentro, su portero y el
 // obsequio a la portería; los descuentos y los obsequios solo los autoriza el
 // admin aquí. El cliente es uno solo (crédito, ventas y visitas cuelgan de él).
-// La pantalla de antes quedó en /rutas-anterior.
 const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)', rojoF: 'var(--rojo-suave)', amarillo: 'var(--acento)', ambar: '#8A5A00', ambarF: '#FFF4CC', verde: '#2E5E3A', verdeF: '#E6F0E8' }
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
 const TABS = [['rutero', 'Rutero'], ['recordatorios', 'Recordatorios'], ['recaudos', 'Recaudos del día'], ['mapa', 'Mapa'], ['clientes', 'Clientes'], ['edificios', 'Edificios'], ['puntos', 'Puntos'], ['descuentos', 'Descuentos']]

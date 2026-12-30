@@ -20,7 +20,6 @@ import CampoMes from '@/components/CampoMes'
 // Finanzas: cuatro preguntas. ¿Cuánto ganamos? (resultado del mes con el
 // costo de lo vendido), ¿dónde está la plata? (caja y bancos), ¿cómo va a estar
 // la caja? (flujo y lo que viene) y ¿van a cumplir? (metas y comisiones).
-// Lo de antes quedó en /finanzas-anterior.
 const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', neutro: '#E9E4D6', rojo: 'var(--rojo)', rojoF: 'var(--rojo-suave)', amarillo: 'var(--acento)', ambar: '#8A5A00', ambarF: '#FFF4CC', verde: '#2E5E3A', verdeF: '#E6F0E8' }
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
 const tarjeta = 'bg-white rounded-[18px] p-4 min-w-0'

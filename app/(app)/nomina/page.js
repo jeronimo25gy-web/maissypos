@@ -21,7 +21,6 @@ import { useDestino } from '@/lib/destino'
 
 // Nómina de la empresa activa, por quincenas: liquidación y pago, novedades,
 // préstamos, empleados, costo laboral real y comprobantes de pago.
-// La pantalla de antes quedó en /nomina-anterior.
 const TABS = [['liquidacion', 'Liquidación'], ['novedades', 'Novedades'], ['incapacidades', 'Incapacidades'], ['prestamos', 'Préstamos'], ['primas', 'Primas'], ['prestaciones', 'Cesantías y vacaciones'], ['empleados', 'Empleados'], ['costo', 'Costo laboral'], ['comprobantes', 'Comprobantes']]
 
 export default function Nomina() {

@@ -18,7 +18,6 @@ import Invertido from './Invertido'
 // Vehículos y activos de la empresa activa: flota con documentos,
 // mantenimiento, combustible y entregas; preoperacional diario (antes
 // FR-SST-001 en papel); licencias y carnés de los conductores; activos fijos.
-// La pantalla de antes quedó en /vehiculos-anterior.
 const TABS = [['vehiculos', 'Vehículos'], ['invertido', 'Lo invertido'], ['preop', 'Preoperacional'], ['conductores', 'Conductores'], ['activos', 'Activos fijos']]
 
 export default function VehiculosActivos() {

@@ -11,7 +11,6 @@ import { INDICADORES, AREAS, PROXIMOS, aplica, contexto, rangoPeriodo, historia,
 // Reportes: tablero de indicadores. Cada uno con su meta (la ponen en la
 // transición), un color, la tendencia de los últimos meses y, al abrirlo, cómo
 // se calcula, cómo va cada ruta o referencia, qué hacer y su gráfica.
-// El Reportes de antes quedó en /reportes-anterior.
 const C = { tinta: '#1C1B19', gris: '#5A5750', fondo: 'var(--hoja)', linea: '#E3E1D8', suave: '#EFEDE6', rojo: 'var(--rojo)', rojoF: 'var(--rojo-suave)', amarillo: 'var(--acento)', ambar: '#8A5A00', ambarF: '#FFF4CC', verde: '#2E5E3A', verdeF: '#E6F0E8' }
 const titulo = { fontFamily: 'var(--font-titulo), Georgia, serif' }
 const ESTADO = { verde: ['En la meta', C.verdeF, C.verde, C.verde], ambar: ['Cerca', C.ambarF, C.ambar, C.amarillo], rojo: ['Lejos', C.rojoF, C.rojo, C.rojo], gris: ['Midiendo', C.suave, C.gris, '#B9B3A3'], sin: ['Sin meta', C.suave, C.gris, C.tinta] }

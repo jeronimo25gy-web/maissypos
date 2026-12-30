@@ -14,7 +14,6 @@ import Cuentas from './Cuentas'
 
 // Maestros de la empresa activa: productos (con categorías y promociones),
 // proveedores, clientes, vendedores y rutas, y cuentas.
-// La pantalla de antes quedó en /maestros-anterior.
 const TABS = [['productos', 'Productos'], ['proveedores', 'Proveedores'], ['clientes', 'Clientes'], ['vendedores', 'Vendedores y rutas'], ['cuentas', 'Cuentas']]
 const NUEVO = { productos: '+ Producto', proveedores: '+ Proveedor', clientes: '+ Cliente', vendedores: '+ Vendedor', cuentas: '+ Cuenta' }
 const DE_ANTES = { categorias: 'productos', promociones: 'productos', rutas: 'vendedores' }
