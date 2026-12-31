@@ -25,6 +25,9 @@ import { paginado } from '@/lib/paginar'
 import { clientesDeEmpresa, creditosPendientesEmpresa, otraRuta, agruparCreditosPorCliente, grupoDelCredito } from '@/lib/cartera-ruta'
 import { invalidarPendientes } from '@/lib/pendientes'
 import CorreccionesPorRevisar from './CorreccionesPorRevisar'
+import PermisosParaReabrir from './PermisosParaReabrir'
+import { avisarPendientes } from '@/components/AvisosModulo'
+import { mostrarFila } from '@/lib/destino'
 import { rangoQuincena, nombreQuincena } from '@/lib/nomina'
 
 const UMBRAL_ALERTA_DIFERENCIA = 50000
@@ -178,7 +181,37 @@ export default function Liquidacion() {
         abrirDespachoPorId(desp, data.fecha)
       })
     } else cargarDespachos(obtenerFechaActual())
+    if (new URLSearchParams(window.location.search).get('vista') === 'permisos') mostrarFila('permisos-reabrir', 600, 'start')
     cargarVendedores()
+  }, [])
+
+  // Los avisos de arriba ("1 permiso para reabrir una liquidación · Ver") enlazan
+  // a esta misma pantalla, que no se vuelve a montar: el enlace cambiaba la
+  // dirección y no abría nada. Aquí se escucha ese "Ver" y se abre la
+  // liquidación del enlace, o la lista de permisos cuando son varios.
+  const irDestino = useRef(null)
+  irDestino.current = (href) => {
+    const url = new URL(href, window.location.origin)
+    if (url.pathname !== '/liquidacion') return
+    const desp = url.searchParams.get('despacho'), vista = url.searchParams.get('vista')
+    if (!desp && vista !== 'permisos') return
+    const esta = despachoSel && (despachoSel.id === desp || (despachoSel._grupoIds || []).includes(desp))
+    if (paso === 2 && esta) { window.scrollTo({ top: 0, behavior: 'smooth' }); return }
+    const editando = paso === 2 && despachoSel && despachoSel.estado !== 'liquidado' && !guardado
+    if (editando && !confirm('¿Salir de esta liquidación? Lo que no haya guardado se pierde.')) return
+    if (desp) {
+      supabase.from('despachos_encab').select('fecha').eq('id', desp).eq('empresa_id', getEmpresaId()).maybeSingle().then(({ data }) => {
+        if (data) abrirDespachoPorId(desp, data.fecha)
+      })
+      return
+    }
+    if (paso === 2) atrasLiquidacion()
+    mostrarFila('permisos-reabrir', 400, 'start')
+  }
+  useEffect(() => {
+    const ir = (e) => irDestino.current?.(e.detail)
+    window.addEventListener('maissy:navegar', ir)
+    return () => window.removeEventListener('maissy:navegar', ir)
   }, [])
 
   // Abre una liquidación por su despacho (enlace con ?despacho= o la lista de
@@ -790,12 +823,14 @@ export default function Liquidacion() {
     const { error } = await supabase.rpc('responder_reapertura', { p_id: r.id, p_aprobar: aprobar, p_usuario: usuario?.nombre || null })
     if (error) { alert(error.message); return }
     invalidarPendientes()
+    avisarPendientes()
     cargarReaperturas(despachoSel.id)
   }
   const revisarReapertura = async (r) => {
     const { error } = await supabase.rpc('revisar_reapertura', { p_id: r.id, p_usuario: usuario?.nombre || null })
     if (error) { alert(error.message); return }
     invalidarPendientes()
+    avisarPendientes()
     cargarReaperturas(despachoSel.id)
   }
 
@@ -1374,6 +1409,7 @@ export default function Liquidacion() {
               <span className="font-extrabold text-[24px] tabular-nums leading-tight" style={{ ...titulo, color: diferencias < 0 ? C.rojo : C.tinta }}>{diferencias < 0 ? '−' : ''}{$(Math.abs(diferencias))}</span>
             </div>
           </div>
+          <PermisosParaReabrir usuario={usuario} abrir={abrirDespachoPorId} />
           <CorreccionesPorRevisar usuario={usuario} abrir={abrirDespachoPorId} />
           <div className="grid gap-4 lg:grid-cols-3 items-start">
             {columna('Por aprobar', C.ambar, C.ambarF, porAprobar, 'Sin cierres por aprobar')}

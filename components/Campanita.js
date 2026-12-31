@@ -63,7 +63,7 @@ export default function Campanita() {
           {items.length === 0 && <p className="px-2 pb-3 text-sm text-gray-500">Todo al día.</p>}
           <div className="max-h-[60vh] overflow-y-auto">
             {items.slice(0, 8).map(it => (
-              <Link key={it.clave} href={it.href} onClick={() => setAbierta(false)} className="flex gap-2.5 px-2 py-2 rounded-xl hover:bg-[#F3F1EA]">
+              <Link key={it.clave} href={it.href} onClick={() => { setAbierta(false); setTimeout(() => window.dispatchEvent(new CustomEvent('maissy:navegar', { detail: it.href })), 0) }} className="flex gap-2.5 px-2 py-2 rounded-xl hover:bg-[#F3F1EA]">
                 <span className="w-2.5 h-2.5 rounded-full shrink-0 mt-1.5" style={{ background: COLOR[it.prioridad] }} />
                 <span className="min-w-0 text-[13.5px] leading-snug">
                   <b className="font-bold text-gray-900">{it.titulo}</b>
