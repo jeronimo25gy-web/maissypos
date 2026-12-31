@@ -321,8 +321,6 @@ export default function Domicilios() {
     const ventaId = crypto.randomUUID()
     const crear = (tabla, filas, como) => ({ op: 'crear', tabla, filas, ...(como ? { como } : {}) })
     const pasos = [
-      { op: 'cambiar', tabla: 'domicilios', donde: { id: d.id, empresa_id: empresaId, estado: 'pendiente' }, minimo: 1, aviso: 'Este domicilio ya no está pendiente. Actualice la lista.',
-        valores: { estado: 'entregado', venta_encab_id: ventaId, forma_pago: forma, resuelto_at: new Date().toISOString() } },
       crear('ventas_encab', [{
         id: ventaId, empresa_id: empresaId, fecha, cliente_id: d.cliente_id, cliente_nombre: d.nombre_cliente, cliente_telefono: d.telefono || null,
         cliente_direccion: [d.direccion, d.apto, d.barrio].filter(Boolean).join(', ') || null,
@@ -331,6 +329,9 @@ export default function Domicilios() {
         observaciones: `Domicilio express #${d.numero}${Number(d.valor_domicilio) > 0 ? ` · incluye domicilio ${fmt(d.valor_domicilio)}` : ''}${d.domiciliario ? ` · lo llevó ${d.domiciliario}` : ''}`,
         ...(faltan.length ? { sin_existencias: `${faltan.map(textoFaltante).join('; ')}. Motivo: ${motivoSin}` } : {}),
       }], 'v0'),
+      // Después de crear la venta: el domicilio queda enlazado a ella.
+      { op: 'cambiar', tabla: 'domicilios', donde: { id: d.id, empresa_id: empresaId, estado: 'pendiente' }, minimo: 1, aviso: 'Este domicilio ya no está pendiente. Actualice la lista.',
+        valores: { estado: 'entregado', venta_encab_id: ventaId, forma_pago: forma, resuelto_at: new Date().toISOString() } },
       crear('ventas_detalle', det.map(x => ({ empresa_id: empresaId, venta_id: ventaId, sku: x.sku, cantidad: x.cantidad, precio_unitario: Number(x.subtotal || 0) / Number(x.cantidad), descuento: 0, subtotal: Number(x.subtotal || 0) }))),
       crear('inventario_mov', salidasInventario(det, combos).map(x => ({ empresa_id: empresaId, sku: x.sku, cantidad: x.cantidad, fecha, tipo_movimiento: 'salida', referencia: 'Venta mostrador CV-{{v0}}' }))),
     ]
