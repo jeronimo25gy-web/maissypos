@@ -7,6 +7,10 @@ import { paginado } from '@/lib/paginar'
 import CampoFecha from '@/components/CampoFecha'
 import InputDinero from '@/components/InputDinero'
 import Exportar from '@/components/Exportar'
+import CuentasPago from '@/components/CuentasPago'
+import { partesNuevas, salidasDe, textoCuentas, cuentasDeRegistros } from '@/lib/cuentas-varias'
+import { retomar, enviarFuncion } from '@/lib/operacion'
+import { puedeAnular } from '@/lib/permisos'
 import { invalidarPendientes } from '@/lib/pendientes'
 import { reporteEntreEmpresas } from '@/lib/reporte-entre-empresas'
 import { quincenaDe, finDe, nombreQuincena } from '@/lib/quincenas'
@@ -27,18 +31,24 @@ export default function EntreEmpresas({ usuario, producto, debemosProducto, onCa
   const [deudaDe, setDeudaDe] = useState({}) // lo que cada empresa del grupo nos debe por producto, según sus Compras
   const [abierta, setAbierta] = useState(null)
   const [persona, setPersona] = useState(null)
-  const [cuadre, setCuadre] = useState(null) // { clave, modo: 'cruce' | 'pago', nota, fecha }
+  const [cuadre, setCuadre] = useState(null) // { clave, modo: 'cruce' | 'pago', partes, nota, fecha }
+  const [cuentasPlata, setCuentasPlata] = useState([])
+  const [porPago, setPorPago] = useState({}) // cuentas de cada pago ya registrado, por pago_id
+  const [anulando, setAnulando] = useState(null) // { pago, motivo }
   const [form, setForm] = useState(null)
   const [verPagadas, setVerPagadas] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const esAdmin = usuario?.rol === 'admin'
 
   const cargar = useCallback(async () => {
-    const [{ data }, { data: emps }, { data: suyas }] = await Promise.all([
+    const [{ data }, { data: emps }, { data: suyas }, { data: ctas }] = await Promise.all([
       paginado(() => supabase.from('deudas_entre_empresas').select('*').or(`acreedora_id.eq.${yo},deudora_id.eq.${yo}`).neq('estado', 'anulada').order('fecha', { ascending: false })),
       supabase.from('empresas').select('id, nombre').eq('activo', true).order('nombre'),
       supabase.from('facturas_proveedores').select('empresa_id, total_pendiente, proveedores!inner(empresa_grupo_id)').eq('estado', 'pendiente').eq('proveedores.empresa_grupo_id', yo),
+      supabase.from('cuentas').select('id, nombre').eq('empresa_id', yo).eq('estado', true).order('tipo').order('nombre'),
     ])
+    setCuentasPlata(ctas || [])
+    setPorPago(await cuentasDeRegistros('interempresa', (data || []).map(d => d.pago_id), ['salida', 'entrada']).catch(() => ({})))
     setDeudaDe((suyas || []).reduce((m, f) => { m[f.empresa_id] = (m[f.empresa_id] || 0) + Number(f.total_pendiente); return m }, {}))
     setLista(data || [])
     setEmpresas((emps || []).filter(e => !usuario?.empresas || usuario.empresas.includes(e.id)))
@@ -54,24 +64,49 @@ export default function EntreEmpresas({ usuario, producto, debemosProducto, onCa
   const nosDeben = producto + aFavor, debemos = (debemosProducto || 0) + enContra, neto = nosDeben - debemos
   const desglose = (p, c) => [p > 0 && `Producto ${$(p)}`, c > 0 && `${p > 0 ? 'compras' : 'Compras'} y otros ${$(c)}`].filter(Boolean).join(' · ') || 'Nada pendiente'
 
-  // Una cuenta por empresa y quincena, la más antigua primero: es la que falta cuadrar.
+  // Una cuenta por empresa y quincena, la más antigua primero: es la que falta
+  // cuadrar. Se puede cuadrar desde su último día; lo que se compre después
+  // queda pendiente aparte. Cada pago ya registrado va en su propio renglón.
   const porQuincena = (l) => Object.values(l.reduce((m, d) => {
-    const otra = d.acreedora_id === yo ? d.deudora_id : d.acreedora_id, q = quincenaDe(d.fecha), clave = `${otra}|${q}`
-    const x = (m[clave] = m[clave] || { clave, otra, q, items: [], neto: 0, cerrada: finDe(q) < hoy })
+    const otra = d.acreedora_id === yo ? d.deudora_id : d.acreedora_id, q = quincenaDe(d.fecha), clave = `${otra}|${q}|${d.pago_id || ''}`
+    const x = (m[clave] = m[clave] || { clave, otra, q, pago: d.pago_id, items: [], neto: 0, cerrada: finDe(q) <= hoy })
     x.items.push(d); x.neto += signo(d)
     return m
   }, {})).sort((a, b) => a.q.localeCompare(b.q))
   const cuentas = porQuincena(pendientes), cuadradas = porQuincena(lista.filter(d => d.estado === 'pagada')).reverse()
   const porCuadrar = cuentas.filter(c => c.cerrada)
 
-  const marcarPagadas = async (c) => {
-    if (!cuadre.nota.trim()) { alert('Escriba cómo se pagó (efectivo, transferencia…).'); return }
+  // Un solo envío: cierra las deudas y mueve la plata de la cuenta, todo o nada.
+  const registrarPago = async (c) => {
+    const entra = c.neto > 0, valor = Math.abs(c.neto), ids = c.items.map(d => d.id).sort()
+    let salidas = []
+    if (valor > 0.5) {
+      try { salidas = salidasDe(cuadre.partes, valor, { entra }) } catch (e) { alert(e.message); return }
+      if (!salidas.length) { alert(entra ? 'Escoja a qué cuenta entró la plata.' : 'Escoja de qué cuenta salió la plata.'); return }
+    }
+    const datos = {
+      p_empresa: yo, p_ids: ids, p_neto: c.neto, p_cuentas: salidas.map(s => ({ cuenta_id: s.cuentaId, monto: s.monto })),
+      p_fecha: cuadre.fecha, p_periodo: nombreQuincena(c.q), p_nota: cuadre.nota.trim() || null,
+    }
+    const firma = JSON.stringify(datos)
     setGuardando(true)
-    const { error } = await supabase.from('deudas_entre_empresas').update({ estado: 'pagada', pagada_at: `${cuadre.fecha}T12:00:00-05:00`, pagada_por: usuario?.nombre || null, nota_pago: cuadre.nota.trim() })
-      .in('id', c.items.map(d => d.id)).eq('estado', 'pendiente')
+    const r = (await retomar('pago_grupo', firma)) || await enviarFuncion({ tipo: 'pago_grupo', firma, funcion: 'pagar_deudas_grupo', datos })
     setGuardando(false)
-    if (error) { alert('No se pudo guardar: ' + error.message); return }
+    if (!r.ok) { alert(r.mensaje); if (!r.corte) cargar(); return }
     invalidarPendientes(); setCuadre(null); cargar()
+  }
+  const anularPago = async () => {
+    setGuardando(true)
+    const { error } = await supabase.rpc('anular_pago_grupo', { p_pago: anulando.pago, p_motivo: anulando.motivo.trim() })
+    setGuardando(false)
+    if (error) { alert('No se pudo anular: ' + error.message); return }
+    invalidarPendientes(); setAnulando(null); cargar()
+  }
+  // "Salió de CAJA GENERAL el 31 dic"; desde la otra empresa dice de cuál.
+  const textoPago = (c) => {
+    const l = porPago[c.pago]
+    if (!l?.length) return null
+    return `${l[0].entra ? 'Entró a' : 'Salió de'} ${textoCuentas(l)}${l[0].empresaId !== yo ? ` (${nombre(l[0].empresaId)})` : ''} el ${fechaCorta(c.items[0].pagada_at)}`
   }
   const descontar = async (c) => {
     setGuardando(true)
@@ -149,7 +184,7 @@ export default function EntreEmpresas({ usuario, producto, debemosProducto, onCa
                   </button>
                   <span className="text-right tabular-nums"><b className="block text-[16px]" style={{ color: c.neto >= 0 ? C.verde : C.rojo }}>{$(Math.abs(c.neto))}</b><span className="block text-[12.5px]" style={{ color: C.gris }}>{c.neto >= 0 ? 'Nos deben' : 'Les debemos'}</span></span>
                   <Exportar etiqueta="Reporte" armar={() => reporte([c])} />
-                  {esAdmin && c.cerrada && !cu && <Boton tono="tinta" onClick={() => setCuadre({ clave: c.clave, modo: alcanza ? 'cruce' : 'pago', nota: '', fecha: hoy })}>Cuadrar</Boton>}
+                  {esAdmin && c.cerrada && !cu && <Boton tono="tinta" onClick={() => setCuadre({ clave: c.clave, modo: alcanza ? 'cruce' : 'pago', partes: partesNuevas(), nota: '', fecha: hoy })}>Cuadrar</Boton>}
                 </div>
                 {cu && (
                   <div className="rounded-2xl p-3.5 mb-3 flex flex-col gap-3" style={{ background: C.suave }}>
@@ -160,12 +195,15 @@ export default function EntreEmpresas({ usuario, producto, debemosProducto, onCa
                         <div className="flex justify-between gap-3 pt-2 font-bold"><span>{c.neto > 0 ? 'Queda por pagarle a' : 'Queda por cobrarle a'} {nombre(c.otra)}</span><span className="whitespace-nowrap">{$(base - Math.abs(c.neto))}</span></div>
                       </div>
                     ) : (
-                      <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
-                        <Campo etiqueta="Cómo se pagó"><input value={cu.nota} onChange={e => setCuadre({ ...cu, nota: e.target.value })} placeholder="Efectivo, transferencia…" className={campo} style={campoEstilo} /></Campo>
-                        <Campo etiqueta="Fecha"><CampoFecha value={cu.fecha} max={hoy} onChange={e => setCuadre({ ...cu, fecha: e.target.value })} className={campo} style={campoEstilo} /></Campo>
-                      </div>
+                      <>
+                        {Math.abs(c.neto) > 0.5 && <CuentasPago entra={c.neto > 0} cuentas={cuentasPlata} partes={cu.partes} onPartes={partes => setCuadre({ ...cu, partes })} total={Math.abs(c.neto)} disabled={guardando} />}
+                        <div className="grid gap-2 max-w-[640px]" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
+                          <Campo etiqueta="Fecha"><CampoFecha value={cu.fecha} max={hoy} onChange={e => setCuadre({ ...cu, fecha: e.target.value })} className={campo} style={campoEstilo} /></Campo>
+                          <Campo etiqueta="Nota (opcional)"><input value={cu.nota} maxLength={200} onChange={e => setCuadre({ ...cu, nota: e.target.value })} className={campo} style={campoEstilo} /></Campo>
+                        </div>
+                      </>
                     )}
-                    <div className="flex gap-2 justify-end flex-wrap"><Boton tono="blanco" onClick={() => setCuadre(null)}>Cancelar</Boton><Boton tono="rojo" disabled={guardando} onClick={() => cu.modo === 'cruce' ? descontar(c) : marcarPagadas(c)}>{cu.modo === 'cruce' ? `Descontar ${$(Math.abs(c.neto))}` : 'Guardar'}</Boton></div>
+                    <div className="flex gap-2 justify-end flex-wrap"><Boton tono="blanco" onClick={() => setCuadre(null)}>Cancelar</Boton><Boton tono="rojo" disabled={guardando} onClick={() => cu.modo === 'cruce' ? descontar(c) : registrarPago(c)}>{cu.modo === 'cruce' ? `Descontar ${$(Math.abs(c.neto))}` : Math.abs(c.neto) <= 0.5 ? 'Guardar' : `${c.neto > 0 ? 'Recibir' : 'Pagar'} ${$(Math.abs(c.neto))}`}</Boton></div>
                   </div>
                 )}
                 {ab && (
@@ -207,9 +245,17 @@ export default function EntreEmpresas({ usuario, producto, debemosProducto, onCa
           <div className="flex justify-between gap-2 items-center"><H2>Cuadradas</H2><Boton onClick={() => setVerPagadas(!verPagadas)}>{verPagadas ? 'Ocultar' : 'Ver'}</Boton></div>
           {verPagadas && cuadradas.map(c => (
             <div key={c.clave} className="flex items-center gap-3 flex-wrap py-2.5 text-[14px]" style={{ borderTop: `1px solid ${C.linea}` }}>
-              <span className="flex-1 min-w-[190px]"><b className="block">{nombreQuincena(c.q)}</b><span className="block text-[12.5px]" style={{ color: C.gris }}>{nombre(c.otra)} · {[...new Set(c.items.map(d => d.nota_pago).filter(Boolean))].join(' · ')}</span></span>
+              <span className="flex-1 min-w-[190px]"><b className="block">{nombreQuincena(c.q)}</b><span className="block text-[12.5px]" style={{ color: C.gris }}>{nombre(c.otra)} · {[textoPago(c), ...new Set(c.items.map(d => d.nota_pago))].filter(Boolean).join(' · ')}</span></span>
               <b className="tabular-nums">{$(Math.abs(c.neto))}</b>
               <Exportar etiqueta="Reporte" armar={() => reporte([c])} />
+              {c.pago && puedeAnular(usuario) && (porPago[c.pago]?.[0]?.empresaId || yo) === yo && anulando?.pago !== c.pago && <Boton tono="blanco" onClick={() => setAnulando({ pago: c.pago, motivo: '' })}>Anular</Boton>}
+              {anulando?.pago === c.pago && c.pago && (
+                <div className="w-full flex gap-2 flex-wrap">
+                  <input value={anulando.motivo} onChange={e => setAnulando({ ...anulando, motivo: e.target.value })} placeholder="Motivo de la anulación" aria-label="Motivo de la anulación" className={campo + ' flex-1 !min-w-[200px]'} style={campoEstilo} />
+                  <Boton tono="alerta" onClick={anularPago} disabled={guardando || anulando.motivo.trim().length < 10}>Anular pago</Boton>
+                  <Boton tono="blanco" onClick={() => setAnulando(null)}>Cancelar</Boton>
+                </div>
+              )}
             </div>
           ))}
         </Tarjeta>
