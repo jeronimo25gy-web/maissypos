@@ -147,6 +147,18 @@ export const siguienteQuincena = (mes, q) => {
   const [y, m] = mes.split('-').map(Number)
   return { mes: m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`, q: 1 }
 }
+export const anteriorQuincena = (mes, q) => {
+  if (q === 2) return { mes, q: 1 }
+  const [y, m] = mes.split('-').map(Number)
+  return { mes: m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`, q: 2 }
+}
+// Préstamos cuya cuota se pasó a esta quincena al pagar la anterior (queda
+// anotado en ese pago; si el pago se anula, deja de contar).
+export async function cargarPrestamosPasados(mes, q) {
+  const a = anteriorQuincena(mes, q)
+  const { data } = await supabase.from('nomina_pagos').select('detalle').eq('empresa_id', getEmpresaId()).eq('periodo', a.mes).eq('quincena', a.q)
+  return new Set((data || []).flatMap(x => x.detalle?.prestamos_pasados || []).map(x => x.prestamo_id))
+}
 const llaveQ = (mes, q) => `${mes}-${q}`
 export const nombreQCorto = (mes, q) => `${q === 1 ? '1.ª' : '2.ª'} quincena de ${['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'][Number(mes.slice(5, 7)) - 1]}`
 // Los que salen de esta quincena y los que todavía no se han cobrado.
@@ -158,7 +170,7 @@ export async function cargarAplazados(mes, q) {
 
 // Liquidación de un empleado en una quincena. Las comisiones y las cuotas de
 // préstamos van en la segunda quincena (fin de mes).
-export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta, vendedores, prestamos, cuotasEditadas, incapacidades = [], aFavor = {}, aplazados = [], primas = {} }) {
+export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta, vendedores, prestamos, cuotasEditadas, incapacidades = [], aFavor = {}, aplazados = [], primas = {}, prestamosPasados = new Set() }) {
   const dias = diasQuincena(e, mes, q)
   const salarioMes = Number(e.salario_base) || 0
   const { desde, hasta } = rangoQuincena(mes, q, e)
@@ -204,13 +216,15 @@ export function liquidar(e, { mes, q, p, novedades, automaticos, comisionPorRuta
   const pasados = suyos.filter(a => !a.nomina_pago_id && llaveQ(a.de_periodo, a.de_quincena) <= llaveQ(mes, q) && llaveQ(a.a_periodo, a.a_quincena) > llaveQ(mes, q))
   const { fin } = rangoMes(mes)
   // Las cuotas van en la segunda quincena; en la primera se pueden cobrar si se
-  // escribe el valor (y la segunda ya no la vuelve a cobrar ese mes).
+  // escribe el valor (y la segunda ya no la vuelve a cobrar ese mes). La cuota
+  // que se pasó desde la quincena anterior sale sola en esta.
   const prest = prestamos
     .filter(x => x.empleado_id === e.id && x.estado === 'activo' && x.saldo > 0 && x.fecha <= (q === 2 ? fin : hasta) && !x.abonos.some(a => a.origen === 'nomina' && a.periodo === mes))
     .map(x => {
-      const sugerida = q === 2 ? Math.min(Number(x.valor_cuota), x.saldo) : 0
+      const sugerida = q === 2 || prestamosPasados.has(x.id) ? Math.min(Number(x.valor_cuota), x.saldo) : 0
       const ed = cuotasEditadas?.[x.id]
-      const cuota = ed === undefined || ed === '' ? sugerida : Math.min(Math.max(0, parseFloat(ed) || 0), x.saldo)
+      // Casilla vacía = no se cobra: es lo que se ve en pantalla ($0).
+      const cuota = ed === undefined ? sugerida : Math.min(Math.max(0, parseFloat(ed) || 0), x.saldo)
       return { ...x, cuota, sugerida, numeroCuota: x.cuotasPagadas + 1 }
     })
 

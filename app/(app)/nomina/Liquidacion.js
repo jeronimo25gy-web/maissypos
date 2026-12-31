@@ -8,7 +8,7 @@ import CampoFecha from '@/components/CampoFecha'
 import InputDinero from '@/components/InputDinero'
 import CuentasPago from '@/components/CuentasPago'
 import { partesNuevas, salidasDe, repartirEn, textoCuentas, pasoSalidas, enviarPago } from '@/lib/cuentas-varias'
-import { cargarDescuentos, cargarComisionPorRuta, cargarPrestamos, liquidar, rangoTodos, cargarAFavor, cargarAplazados, claveDescuento, siguienteQuincena, nombreQCorto, agruparConceptos, cargarPrimas, saldoPrima } from './datos'
+import { cargarDescuentos, cargarComisionPorRuta, cargarPrestamos, liquidar, rangoTodos, cargarAFavor, cargarAplazados, claveDescuento, siguienteQuincena, nombreQCorto, agruparConceptos, cargarPrimas, saldoPrima, cargarPrestamosPasados } from './datos'
 import AgregarEnNomina from './AgregarEnNomina'
 import { puedeAnular } from '@/lib/permisos'
 import { C, $, fechaCorta, Pill, Kpi, Kpis, Tarjeta, H2, Nota, Boton, campo, campoEstilo, Campo, Segmento, Tabla, td, Aviso } from '../gastos/ui'
@@ -24,6 +24,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const { mes, q } = periodo
   const [d, setD] = useState(null)
   const [cuotas, setCuotas] = useState({})
+  const [pasan, setPasan] = useState({}) // préstamo -> true: su cuota se cobra en la quincena siguiente
   const [primaValores, setPrimaValores] = useState({}) // empleado -> { 'año-sem': valor } prima incluida en la nómina
   // De qué cuentas sale la nómina de todos y, si alguien se paga distinto, la suya.
   const [partes, setPartes] = useState(() => partesNuevas())
@@ -52,7 +53,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
     if (otraQuincena) setD(null)
     const empresaId = getEmpresaId()
     const { desde, hasta } = rangoTodos(activos, mes, q)
-    const [{ data: pagos }, { data: novedades }, { data: incapacidades }, prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem, adelantos] = await Promise.all([
+    const [{ data: pagos }, { data: novedades }, { data: incapacidades }, prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem, adelantos, prestamosPasados] = await Promise.all([
       supabase.from('nomina_pagos').select('*').eq('empresa_id', empresaId).eq('periodo', mes),
       supabase.from('nomina_novedades').select('*').eq('empresa_id', empresaId).eq('periodo', mes),
       supabase.from('nomina_incapacidades').select('*').eq('empresa_id', empresaId).eq('anulada', false),
@@ -63,13 +64,14 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
       cargarAplazados(mes, q),
       cargarPrimas(mes),
       cargarAdelantos(empresaId),
+      cargarPrestamosPasados(mes, q),
     ])
     // Pagos de esta quincena; un pago mensual anterior cubre las dos.
     const pagado = {}
     ;(pagos || []).forEach(x => { if (x.quincena === q || x.quincena == null) pagado[x.empleado_id] = x })
-    if (otraQuincena) { setCuotas({}); setPrimaValores({}); setPartes(x => x.length > 1 ? partesNuevas() : x); setPartesEmpleado({}) }
+    if (otraQuincena) { setCuotas({}); setPasan({}); setPrimaValores({}); setPartes(x => x.length > 1 ? partesNuevas() : x); setPartesEmpleado({}) }
     cargadaPara.current = `${mes}-${q}`
-    setD({ pagado, novedades: novedades || [], incapacidades: incapacidades || [], prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem, adelantos })
+    setD({ pagado, novedades: novedades || [], incapacidades: incapacidades || [], prestamos, automaticos, comisionPorRuta, aFavor, aplazados, primasSem, adelantos, prestamosPasados })
   }, [mes, q, empleados]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar() }, [cargar])
 
@@ -81,7 +83,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
       .map(x => ({ key: x.key, etiqueta: x.etiqueta, anio: x.sem.anio, semestre: x.sem.semestre, fin: x.sem.fin, desde: x.saldo.desde, dias: x.saldo.dias, base: x.saldo.base, valor: Math.min(x.saldo.saldo, Math.round(Number(primaValores[e.id][x.key]) || 0)) }))
     if (lista.length) primasIncluidas[e.id] = lista
   })
-  const ctx = d && { mes, q, p, novedades: d.novedades, incapacidades: d.incapacidades, automaticos: d.automaticos, comisionPorRuta: d.comisionPorRuta, vendedores, prestamos: d.prestamos, cuotasEditadas: cuotas, aFavor: d.aFavor.porEmpleado, aplazados: d.aplazados, primas: primasIncluidas }
+  const ctx = d && { mes, q, p, novedades: d.novedades, incapacidades: d.incapacidades, automaticos: d.automaticos, comisionPorRuta: d.comisionPorRuta, vendedores, prestamos: d.prestamos, cuotasEditadas: cuotas, aFavor: d.aFavor.porEmpleado, aplazados: d.aplazados, primas: primasIncluidas, prestamosPasados: d.prestamosPasados }
   const filas = d ? activos.map(e => ({ e, l: liquidar(e, ctx), pago: d.pagado[e.id] })) : []
   const suma = (k) => filas.reduce((s, f) => s + (f.pago ? valorPagado(f.pago, k) : f.l[k]), 0)
   const pendientes = filas.filter(f => !f.pago && f.l.dias > 0)
@@ -113,7 +115,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
         deduccion_salud: l.salud, deduccion_pension: l.pension, total_descuentos: l.otrosDescuentos,
         total_bonificaciones: l.bonificaciones, total_a_favor: l.aFavor, comision: l.comision, neto_a_pagar: l.neto,
         detalle_descuentos: l.deducciones.filter(x => !x.aporte).map(x => ({ tipo: x.concepto, fecha, valor: x.valor })),
-        detalle: { devengos: l.devengos, deducciones: l.deducciones.map(({ concepto, valor }) => ({ concepto, valor })), prestamos: prestamosAplicados, tramos: l.tramos.filter(t => t.recobro > 0).map(t => ({ id: t.id, recobro: t.recobro })), total_devengado: l.totalDevengado, total_deducciones: l.totalDeducciones, dias: l.dias, desde: l.desde, hasta: l.hasta },
+        detalle: { devengos: l.devengos, deducciones: l.deducciones.map(({ concepto, valor }) => ({ concepto, valor })), prestamos: prestamosAplicados, prestamos_pasados: l.prestamos.filter(x => pasan[x.id] && !x.cuota).map(x => ({ prestamo_id: x.id, a_periodo: sig.mes, a_quincena: sig.q })), tramos: l.tramos.filter(t => t.recobro > 0).map(t => ({ id: t.id, recobro: t.recobro })), total_devengado: l.totalDevengado, total_deducciones: l.totalDeducciones, dias: l.dias, desde: l.desde, hasta: l.hasta },
         cuenta_id: salidas[0]?.cuentaId || null, fecha_pago: `${fecha}T12:00:00-05:00`,
       }] },
       // Prima pagada con la nómina: queda como abono en Primas, ligado a este pago.
@@ -160,6 +162,12 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   // Pasa un descuento de la operación a la quincena siguiente, o lo devuelve.
   const sig = siguienteQuincena(mes, q)
   const [moviendo, setMoviendo] = useState(null)
+  // La cuota de un solo préstamo: no se cobra aquí y sale en la siguiente. Se
+  // anota al pagar esta quincena.
+  const pasarPrestamo = (id, pasa) => {
+    setPasan(x => ({ ...x, [id]: pasa }))
+    setCuotas(x => { const c = { ...x }; if (pasa) c[id] = '0'; else delete c[id]; return c })
+  }
   const aplazar = async (e, lista) => {
     setMoviendo(e.id)
     const ids = lista.filter(x => x.aplazadoId).map(x => x.aplazadoId)
@@ -298,7 +306,7 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
                                 <AgregarEnNomina e={e} mes={mes} q={q} p={p} usuario={usuario} desde={l.desde} hasta={l.hasta} incapacidades={d.incapacidades}
                                   primas={primasDe(e)} primaValores={primaValores[e.id]} setPrimaValor={(k, v) => setPrimaValores(x => ({ ...x, [e.id]: { ...(x[e.id] || {}), [k]: v } }))} onCambio={cargar} />
                               )}
-                              <Detalle l={pago ? null : l} pago={pago} cuotas={cuotas} setCuotas={setCuotas} q={q} sig={sig} moviendo={moviendo}
+                              <Detalle l={pago ? null : l} pago={pago} cuotas={cuotas} setCuotas={setCuotas} pasan={pasan} pasarPrestamo={usuario.rol === 'admin' && !pago ? pasarPrestamo : null} q={q} sig={sig} moviendo={moviendo}
                                 aplazar={usuario.rol === 'admin' && !pago ? (x) => aplazar(e, x) : null} devolver={usuario.rol === 'admin' && !pago ? devolver : null}
                                 anular={pago && puedeAnular(usuario) ? (motivo) => anularPago(e, pago, motivo) : null}
                                 pagar={usuario.rol === 'admin' && !pago ? () => pagar(e, l) : null} pagando={!!pagando}
@@ -368,7 +376,7 @@ function valorPagado(pago, k) {
   return { salario: n(pago.salario_base), incapacidad: n(pago.incapacidad), auxilio: n(pago.auxilio_transporte), comision: n(pago.comision), horas: n(pago.horas_extra), salud: n(pago.deduccion_salud), pension: n(pago.deduccion_pension), otrosDescuentos: n(pago.total_descuentos), aFavor: n(pago.total_a_favor), neto: n(pago.neto_a_pagar) }[k] || 0
 }
 
-function Detalle({ l, pago, cuotas, setCuotas, q, sig, moviendo, aplazar, devolver, anular, pagar, pagando, cuentas, partes, setPartes }) {
+function Detalle({ l, pago, cuotas, setCuotas, pasan, pasarPrestamo, q, sig, moviendo, aplazar, devolver, anular, pagar, pagando, cuentas, partes, setPartes }) {
   const det = l || pago?.detalle || {}
   const devengos = det.devengos || [], deducciones = det.deducciones || []
   const [motivo, setMotivo] = useState(null)
@@ -428,7 +436,10 @@ function Detalle({ l, pago, cuotas, setCuotas, q, sig, moviendo, aplazar, devolv
         <div className="flex flex-col gap-2">
           {l.prestamos.map(x => (
             <div key={x.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-              <span className="min-w-0">Préstamo{x.concepto ? ` ${x.concepto}` : ''} · saldo {$(x.saldo)} · {q === 2 ? 'cuota de este mes' : 'cuota a cobrar en esta quincena'}</span>
+              <span className="min-w-0">Préstamo{x.concepto && !/^pr[eé]stamo$/i.test(x.concepto.trim()) ? ` ${x.concepto}` : ''} del {fechaCorta(x.fecha)} · saldo {$(x.saldo)} · {q === 2 ? 'cuota de este mes' : 'cuota a cobrar en esta quincena'}
+                {x.cuota > 0 && pasarPrestamo && <button type="button" onClick={() => pasarPrestamo(x.id, true)} className="block font-bold underline" style={{ color: C.gris }}>Pasar a la {nombreQCorto(sig.mes, sig.q)}</button>}
+                {pasan[x.id] && !x.cuota && pasarPrestamo && <span className="block" style={{ color: C.gris }}>Se cobra en la {nombreQCorto(sig.mes, sig.q)} · <button type="button" onClick={() => pasarPrestamo(x.id, false)} className="font-bold underline">Cobrar en esta</button></span>}
+              </span>
               <InputDinero value={cuotas[x.id] ?? (x.sugerida ? String(x.sugerida) : '')} placeholder="$0" onChange={ev => setCuotas({ ...cuotas, [x.id]: ev.target.value })} className={campo} style={{ ...campoEstilo, width: 140 }} />
             </div>
           ))}
