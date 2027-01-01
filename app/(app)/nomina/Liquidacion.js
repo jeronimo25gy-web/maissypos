@@ -93,7 +93,9 @@ export default function Liquidacion({ base, usuario, periodo, setPeriodo, irA, r
   const faltan = Math.round((new Date(fPago + 'T12:00:00') - new Date(hoy + 'T12:00:00')) / 864e5)
   const hasta90 = new Date(Date.now() + 90 * 864e5).toLocaleDateString('en-CA')
   const calendario = obligaciones(todosActivos, p, hoy, hasta90, null, d?.adelantos)
-  const fechaPorDefecto = fPago < hoy ? fPago : hoy
+  // Una quincena del mes pasado que se paga este mes lleva la fecha de hoy: el mes
+  // pasado puede estar cerrado y su caja ya está arqueada.
+  const fechaPorDefecto = fPago < hoy && fPago.slice(0, 7) === hoy.slice(0, 7) ? fPago : hoy
   const fechaUsar = fechaPago && fechaPago <= hoy ? fechaPago : fechaPorDefecto
 
   const partesPara = (e) => partesEmpleado[e.id] || partesNuevas(partes.length === 1 ? partes[0].cuentaId : '')

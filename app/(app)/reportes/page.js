@@ -8,9 +8,9 @@ import { PageHeader } from '@/components/ui'
 import Exportar from '@/components/Exportar'
 import CampoMes from '@/components/CampoMes'
 import CampoAnio from '@/components/CampoAnio'
-import FaltaPorRegistrar from '@/components/FaltaPorRegistrar'
+import FaltaPorRegistrar, { CierreDelPeriodo } from '@/components/FaltaPorRegistrar'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
-import { cargarInforme, seccionesInforme, lineas, gastosDe, nombreDeMes } from '@/lib/informe-periodo'
+import { cargarInforme, seccionesInforme, lineas, gastosDe, nombreDeMes, gruposDeCierre } from '@/lib/informe-periodo'
 import { INDICADORES, AREAS, PROXIMOS, aplica, contexto, rangoPeriodo, historia, calcular, estadoCon, textoMeta, cargarMetas, guardarMeta, cargarOcultos, guardarOcultos } from '@/lib/indicadores'
 
 // Reportes, de una empresa o del grupo: el informe del mes, de 3 meses o del año
@@ -234,6 +234,7 @@ function Informe({ inf, periodo, grupo, rango }) {
         </section>
         <FaltaPorRegistrar falta={inf.falta} resultado={t.resultado} conEmpresa={grupo} />
       </div>
+      <CierreDelPeriodo grupos={gruposDeCierre(inf)} fecha={inf.cierre?.fecha} conEmpresa={grupo} />
       {inf.porEmpresa.length > 0 && <Cuadro nombre="Por empresa" primera="Empresa" filas={inf.porEmpresa.map(p => [corto(p.empresa.nombre), p])} />}
       {inf.porMes.length > 1 && <Cuadro nombre="Mes por mes" primera="Mes" filas={inf.porMes.map(m => [`${nombreDeMes(m.mes)}${periodo === 'anio' ? '' : ' ' + m.mes.slice(0, 4)}`, m])} total={t} />}
     </>
