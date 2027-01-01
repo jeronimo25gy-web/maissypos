@@ -58,6 +58,7 @@ export function CierreDelPeriodo({ grupos, fecha, conEmpresa }) {
               <b className="tabular-nums shrink-0">{x.valor == null ? 'Sin valor' : $(x.valor)}</b>
             </Link>
           ))}
+          {g.nota && <p className="text-[13px] pt-2.5 border-t whitespace-pre-line" style={{ color: GRIS, borderColor: LINEA }}><b>Nota:</b> {g.nota}</p>}
         </section>
       ))}
     </div>

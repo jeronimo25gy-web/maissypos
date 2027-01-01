@@ -80,7 +80,7 @@ export default function Reporte() {
                 </table>
                 </div>
               )}
-              {s.nota && <p className="text-[11.5px]" style={{ color: C.gris }}>{s.nota}</p>}
+              {s.nota && <p className="text-[11.5px] whitespace-pre-line" style={{ color: C.gris }}>{s.nota}</p>}
             </section>
           ))}
         </main>

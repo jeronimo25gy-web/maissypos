@@ -121,11 +121,12 @@ export default function Reportes() {
     if (conInforme && !inf) { alert('El informe todavía está cargando'); return null }
     if (conInforme && inf.error) throw new Error(inf.error)
     return {
+    corrido: true,
     titulo: { semana: 'Indicadores de la semana', mes: 'Informe del mes', tres: 'Informe de 3 meses', anio: 'Informe anual' }[periodo], empresa: nombreEmpresa, periodo: `${rango.nombre}${parcial ? ' · hasta hoy' : ''}`,
     secciones: [
       ...(conInforme ? seccionesInforme(inf) : []),
-      { titulo: 'Indicadores', kpis: [['verde', 'En la meta'], ['ambar', 'Cerca de la meta'], ['rojo', 'Lejos de la meta'], ['sin', 'Sin meta o midiendo']].map(([e, n]) => ({ rotulo: n, valor: String(e === 'sin' ? cuenta.sin + cuenta.gris : cuenta[e]), valorNumero: e === 'sin' ? cuenta.sin + cuenta.gris : cuenta[e] })) },
-      ...AREAS.map(a => ({ titulo: a, tabla: { columnas: [{ titulo: 'Indicador' }, { titulo: 'Resultado' }, { titulo: 'Meta' }, { titulo: 'Estado' }, { titulo: 'Qué hacer' }],
+      { titulo: 'Indicadores', hoja: 'Indicadores', kpis: [['verde', 'En la meta'], ['ambar', 'Cerca de la meta'], ['rojo', 'Lejos de la meta'], ['sin', 'Sin meta o midiendo']].map(([e, n]) => ({ rotulo: n, valor: String(e === 'sin' ? cuenta.sin + cuenta.gris : cuenta[e]), valorNumero: e === 'sin' ? cuenta.sin + cuenta.gris : cuenta[e] })) },
+      ...AREAS.map(a => ({ titulo: a, hoja: 'Indicadores', tabla: { columnas: [{ titulo: 'Indicador' }, { titulo: 'Resultado' }, { titulo: 'Meta' }, { titulo: 'Estado' }, { titulo: 'Qué hacer' }],
         filas: lista.filter(k => k.area === a && res[k.id]).map(k => [k.nombre, res[k.id].texto + (/^(Solo|Dato de hoy)/.test(res[k.id].sig || '') ? ` (${res[k.id].sig.split(' · ')[0].toLowerCase()})` : ''), res[k.id].metaTexto || textoMeta(k, metaDe(k)), ESTADO[estadoDe(k)][0], accion(k, res[k.id], metaDe(k))]) } })).filter(s => s.tabla.filas.length),
     ],
     }
