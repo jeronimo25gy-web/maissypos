@@ -10,7 +10,7 @@ import CampoMes from '@/components/CampoMes'
 import CampoAnio from '@/components/CampoAnio'
 import FaltaPorRegistrar, { CierreDelPeriodo } from '@/components/FaltaPorRegistrar'
 import { obtenerFechaActual } from '@/lib/supabase-helpers'
-import { cargarInforme, seccionesInforme, lineas, gastosDe, nombreDeMes, gruposDeCierre } from '@/lib/informe-periodo'
+import { cargarInforme, seccionesInforme, seccionesResultado, lineas, gastosDe, nombreDeMes, gruposDeCierre } from '@/lib/informe-periodo'
 import { INDICADORES, AREAS, PROXIMOS, aplica, contexto, rangoPeriodo, historia, calcular, estadoCon, textoMeta, cargarMetas, guardarMeta, cargarOcultos, guardarOcultos } from '@/lib/indicadores'
 
 // Reportes, de una empresa o del grupo: el informe del mes, de 3 meses o del año
@@ -117,9 +117,10 @@ export default function Reportes() {
 
   const parcial = rango.hasta === obtenerFechaActual()
   const conInforme = periodo !== 'semana'
-  const armar = () => {
+  const armar = (contenido) => {
     if (conInforme && !inf) { alert('El informe todavía está cargando'); return null }
     if (conInforme && inf.error) throw new Error(inf.error)
+    if (conInforme && contenido === 'resultado') return { corrido: true, titulo: 'Estado de resultados', empresa: nombreEmpresa, periodo: `${rango.nombre}${parcial ? ' · hasta hoy' : ''}`, secciones: seccionesResultado(inf) }
     return {
     corrido: true,
     titulo: { semana: 'Indicadores de la semana', mes: 'Informe del mes', tres: 'Informe de 3 meses', anio: 'Informe anual' }[periodo], empresa: nombreEmpresa, periodo: `${rango.nombre}${parcial ? ' · hasta hoy' : ''}`,
@@ -134,7 +135,7 @@ export default function Reportes() {
 
   return (
     <div style={{ background: C.fondo, color: C.tinta }} className="min-h-screen">
-      <PageHeader sinEmpresa title="Reportes" subtitle={nombreEmpresa} actions={<Exportar armar={armar} />} />
+      <PageHeader sinEmpresa title="Reportes" subtitle={nombreEmpresa} actions={<Exportar key={conInforme ? 'informe' : 'semana'} armar={armar} periodos={conInforme ? [{ valor: 'resultado', nombre: 'Estado de resultados' }, { valor: 'completo', nombre: 'Informe completo' }] : undefined} />} />
       <div className="p-4 max-w-6xl mx-auto flex flex-col gap-4">
         <div className="bg-white rounded-[18px] p-3 flex gap-2.5 flex-wrap items-center">
           <Segmento opciones={PERIODOS} valor={periodo} onCambio={setPeriodo} etiqueta="Periodo" />

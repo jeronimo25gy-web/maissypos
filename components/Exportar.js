@@ -5,7 +5,7 @@ import { abrirPdf, descargarExcel } from '@/lib/exportar'
 
 // Botón "Exportar" de los módulos: PDF presentable o Excel. `armar` devuelve
 // el reporte (ver lib/exportar.js) con los datos que hay en pantalla.
-// `periodos` (opcional) = [{ valor, nombre }]: se escoge uno en el menú y llega a armar(valor).
+// `periodos` (opcional) = [{ valor, nombre }]: meses o contenidos; se escoge uno en el menú y llega a armar(valor).
 export default function Exportar({ armar, etiqueta = 'Exportar', periodos }) {
   const router = useRouter()
   const [abierto, setAbierto] = useState(false)
@@ -42,10 +42,10 @@ export default function Exportar({ armar, etiqueta = 'Exportar', periodos }) {
       {abierto && (
         <div className={`absolute ${alaIzquierda ? 'left-0' : 'right-0'} top-11 z-40 bg-white rounded-2xl p-1.5 w-64 max-w-[calc(100vw-32px)] text-left`} style={{ boxShadow: '0 14px 36px rgba(28,27,25,.18)' }}>
           {periodos?.length > 1 && (
-            <div className="flex gap-1 p-1.5 pb-2" role="radiogroup" aria-label="Mes del reporte">
+            <div className="flex gap-1 p-1.5 pb-2" role="radiogroup" aria-label="Qué exportar">
               {periodos.map(p => (
                 <button key={p.valor} type="button" role="radio" aria-checked={periodo === p.valor} onClick={() => setPeriodo(p.valor)}
-                  className="flex-1 rounded-full min-h-[36px] px-2 text-[13px] font-bold capitalize text-[#1C1B19]"
+                  className="flex-1 rounded-full min-h-[36px] px-2 text-[13px] leading-tight font-bold first-letter:uppercase text-[#1C1B19]"
                   style={periodo === p.valor ? { background: '#fff', boxShadow: 'inset 0 0 0 2px #1C1B19' } : { background: '#EFEDE6' }}>{p.nombre}</button>
               ))}
             </div>
